@@ -1,0 +1,11 @@
+/.tools/
+/build*/
+/out/
+/bin/
+/captures/
+*.user
+*.log
+/CMakeFiles/
+/CMakeCache.txt
+*.DS_Store
+/.vs/

@@ -1,0 +1,13 @@
+Umbra desktop runtime
+
+This software uses SDL 3, FreeType, libpng and zlib. The Windows and macOS
+static builds include the dependency copyright notices in this directory.
+System libraries in the Linux build are supplied by the distribution.
+
+Portions of this software are copyright © 2026 The FreeType Project
+(https://freetype.org). All rights reserved.
+
+The Inter and Source Code Pro font licenses accompany the fonts in
+assets/fonts. The sky is a converted NASA Scientific Visualization Studio
+star map. See assets/sky/README.md for its provenance and credits. No
+endorsement by NASA or the contributors to the catalogues is implied.

@@ -1,0 +1,392 @@
+#include "app.hpp"
+#include <chrono>
+#include <ctime>
+#include <iostream>
+#include <iomanip>
+#include <limits>
+
+namespace umbra {
+Str units(double x,int digits){
+    Str s=fmt("%.*f",digits,x);
+    if(s.find('.')!=Str::npos){while(s.back()=='0')s.pop_back();if(s.back()=='.')s.pop_back();}
+    return s;
+}
+Str scientific(double x,int digits){
+    if(!std::isfinite(x))return "∞";
+    if(std::abs(x)<1.e-24)return "0";
+    if(std::abs(x)>=.01&&std::abs(x)<10000)return units(x,digits);
+    int e=int(std::floor(std::log10(std::abs(x))));
+    return fmt("%.*fe%+d",digits,x/std::pow(10.,e),e);
+}
+Str massLabel(double m){
+    if(m>=1.e9)return units(m/1.e9,3)+"B M⊙";
+    if(m>=1.e6)return units(m/1.e6,3)+"M M⊙";
+    if(m>=1.e3)return units(m/1.e3,3)+"k M⊙";
+    return units(m,2)+" M⊙";
+}
+Str lengthLabel(double km){
+    if(km>=1e9)return units(km/1e9,2)+"B km";
+    if(km>=1e6)return units(km/1e6,2)+"M km";
+    if(km>=1e4)return units(km/1e3,2)+"k km";
+    return units(km,2)+" km";
+}
+Str durationLabel(double t,int digits){
+    if(!std::isfinite(t))return "∞";
+    if(t==0)return "0 s";
+    if(t<1.e-3)return fmt("%.*f µs",digits,t*1e6);
+    if(t<1)return fmt("%.*f ms",digits,t*1000.);
+    if(t>=86400)return fmt("%.*f d",digits,t/86400.);
+    if(t>=3600)return fmt("%.*f h",digits,t/3600.);
+    if(t>=120)return fmt("%.*f min",digits,t/60.);
+    return fmt("%.*f s",digits,t);
+}
+void Flight::seek(double p){
+    progress=clamp(p,0.,1.);
+    const double crossing=plunge.horizonTau(),end=plunge.duration();
+    // A presentation clock dilates the brief final interval for inspection.
+    // Values on the instruments always use the physical geodesic clocks.
+    const double x=std::min(1.,progress/fallHorizon);
+    double tau=crossing*x*(1.88-.88*x);
+    clockRate=crossing*(1.88-1.76*x)/(fallHorizon*36.);
+    if(progress>=fallHorizon){
+        double u=std::min(1.,(progress-fallHorizon)/(fallLimit-fallHorizon));
+        tau=crossing+(end-crossing)*u*(1.76-.76*u);
+        clockRate=(end-crossing)*(1.76-1.52*u)/((fallLimit-fallHorizon)*36.);
+        if(progress>=fallLimit){tau=end;clockRate=0;}
+    }
+    local=plunge.atTau(tau);
+    auto last=plunge.atTau(end);
+    double extra=std::max(0.,(progress-fallLimit)/(1.-fallLimit));
+    elapsed=local.tKS*scope.lapse()+extra*std::min(42.,std::max(0.,scope.duration()-last.tKS*scope.lapse()-.001));
+    distant=scope.atReception(elapsed);
+}
+View Flight::camera()const{
+    View v=look;v.r=local.r;v.theta=local.theta;v.phi=local.phi;
+    v.rain=true;v.stereo=true;
+    if(autoLens){
+        const double b=clamp((r0-v.r)/(r0-orbit::horizon(plunge.spin())),0.,1.);
+        const double f=clamp((orbit::horizon(plunge.spin())-v.r)/(orbit::horizon(plunge.spin())-plunge.stopRadius()),0.,1.);
+        v.fov=(76.+53.*b*b+52.*f)*rad;
+    }
+    return v;
+}
+void Readout::tick(double dt,const RenderStats& s,Quality q,bool motion){
+    if(dt<=0||dt>1.)return;
+    double a=1.-std::exp(-dt*6.);
+    times.push_back(float(dt*1e3));if(times.size()>130)times.pop_front();
+    frameMs=frameMs<=0?dt*1e3:mix(frameMs,dt*1e3,a);
+    if(s.traced&&s.traceMs>0&&s.traceMs<80)ray=ray==0?s.traceMs:mix(ray,double(s.traceMs),a);
+    if(s.shadeMs>0&&s.shadeMs<80)light=light==0?s.shadeMs:mix(light,double(s.shadeMs),a);
+    cost=ray+light;
+    ++frames;elapsed+=dt;
+    if(elapsed>=.35){
+        fps=frames/elapsed;
+        frames=0;elapsed=0;
+        if(q==Quality::Adaptive&&motion){
+            if((cost>16.6||frameMs>22.)&&scale>.46f)scale=std::max(.45f,scale-.1f);
+            else if(cost<11.5&&frameMs<18.4&&scale<1.f)scale=std::min(1.f,scale+.1f);
+        }
+    }
+    if(q!=Quality::Adaptive)scale=1.f;
+}
+App::App(SDL_Window* w,bool allowCuda,bool invisible):window(w),renderer(allowCuda),fall(sim.spin),hidden(invisible){
+    if(!hidden){hand=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);crosshair=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);}
+    auto picture=SDL_GetUserFolder(SDL_FOLDER_PICTURES);
+    exports=picture?fs::u8path(picture)/"Umbra":fs::current_path()/"captures";
+}
+App::~App(){
+    if(hand)SDL_DestroyCursor(hand);
+    if(crosshair)SDL_DestroyCursor(crosshair);
+}
+void App::resize(int w,int h){
+    width=w;height=h;
+    px=std::min(w/1320.f,h/900.f);
+    px=std::max(.34f,std::min(4.f,px));
+    W=w/px;H=h/px;
+}
+float App::railWidth()const{return clamp(W*.247f,350.f,400.f);}
+float App::reserved()const{
+    if(!hud)return 0;
+    if(pane==Pane::Help)return mode==Mode::Lab?railWidth()+34:0;
+    if(pane==Pane::Parameters||pane==Pane::Settings)return 373;
+    if(mode==Mode::Lab)return railWidth()+32;
+    if(mode==Mode::Fall)return 353;
+    return 0;
+}
+void App::setMode(Mode m){
+    if(mode==m){pane=Pane::None;return;}
+    mode=m;pane=Pane::None;paused=false;autoOrbit=false;manual=false;hud=true;grid=false;
+    if(mode==Mode::Fall){
+        fall=Flight(sim.spin);sim.layer=Layer::Thermal;
+    }else if(mode==Mode::Explore)sim.layer=Layer::Thermal;
+    if(mode==Mode::Lab){lab=Inspector{};lab.radius=std::max(8.,orbit::isco(sim.spin)+.1);}
+    lastMove=total;
+}
+void App::togglePause(){
+    if(mode==Mode::Fall&&fall.progress>=1){fall.seek(0);paused=false;return;}
+    paused=!paused;
+}
+void App::toggleFullscreen(){
+    if(hidden)return;
+    bool now=(SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN)!=0;
+    if(SDL_SetWindowFullscreen(window,!now))full=!now;else hint(SDL_GetError());
+}
+void App::resetView(){
+    autoOrbit=false;manual=false;lastMove=total;
+    if(mode==Mode::Fall){
+        fall=Flight(sim.spin);paused=true;hint("Back at the release point");
+    }else{
+        sim.view=View{};lab.x=-.31;lab.y=.49;hint("Camera reset");
+    }
+}
+void App::preset(int n){
+    sim=Scene{};pane=Pane::None;autoOrbit=false;manual=false;paused=false;
+    if(n==1){sim.mass=10;sim.spin=0;sim.view.theta=83*rad;sim.view.r=49;sim.view.roll=0;sim.outer=32;}
+    if(n==2){sim.mass=6.5e9;sim.spin=.94;sim.view.theta=32*rad;sim.view.r=48;sim.view.fov=48*rad;sim.view.roll=0;sim.outer=17;}
+    if(n==3){sim.spin=.998;sim.mass=12;sim.view.r=27;sim.view.theta=77*rad;sim.view.fov=59*rad;sim.view.roll=-12*rad;sim.outer=18;}
+    if(n==4){sim.spin=-.84;sim.view.r=52;sim.view.theta=88*rad;sim.view.roll=7*rad;sim.outer=36;}
+    if(n==5){sim.spin=0;sim.disk=false;sim.sky=4;sim.view.r=12;sim.view.fov=71*rad;sim.view.roll=0;}
+    if(mode==Mode::Fall)fall=Flight(sim.spin);
+    lastMove=total;
+}
+void App::hint(Str s){toast=std::move(s);toastEnd=total+2.6;}
+Str App::clockLabel()const{
+    if(mode==Mode::Fall)return units(speeds[speed])+"×";
+    return units(rates[rate])+" M/s";
+}
+void App::move(V v,double dt){
+    auto& c=sim.view;
+    double step=dt*.64;
+    const double minR=orbit::horizon(sim.spin)+.035;
+    if(!manual){
+        c.r=minR+(c.r-minR)*std::exp(-v.x*step*1.45);
+        c.phi+=step*v.z;c.theta-=step*v.y;
+    }else{
+        auto axes=c.axes();
+        V dv=(axes.forward*v.x+axes.right*v.z+axes.up*v.y)*step;
+        // Fly in the Euclidean oblate chart with a fixed aim in the
+        // surrounding sky. Each exposure still uses a local ZAMO tetrad.
+        auto basis=[](double th,double ph){
+            double st=std::sin(th),ct=std::cos(th),sp=std::sin(ph),cp=std::cos(ph);
+            return std::array<V,3>{{{st*cp,st*sp,ct},{ct*cp,ct*sp,-st},{-sp,cp,0}}};
+        };
+        double az=c.phi+std::atan2(sim.spin,c.r);
+        auto base=basis(c.theta,az);
+        auto global=[&](V z){return base[0]*z.x+base[1]*z.y+base[2]*z.z;};
+        V forward=global(axes.forward),right=global(axes.right);
+        V position=base[0]*c.r;
+        double f=std::hypot(c.r,sim.spin)/c.r;
+        position.x*=f;position.y*=f;
+        position=position+global(dv)*std::max(.08,c.r-minR);
+        double y=dot(position,position)-sim.spin*sim.spin;
+        c.r=clamp(std::sqrt(.5*(y+std::hypot(y,2*sim.spin*position.z))),minR,250.);
+        double rho=std::hypot(position.x,position.y);
+        c.theta=clamp(std::atan2(rho*c.r,position.z*std::hypot(c.r,sim.spin)),.002,pi-.002);
+        az=std::atan2(position.y,position.x);c.phi=az-std::atan2(sim.spin,c.r);
+        base=basis(c.theta,az);
+        c.pitch=std::asin(clamp(-dot(forward,base[1]),-1.,1.));
+        c.yaw=std::atan2(dot(forward,base[2]),-dot(forward,base[0]));
+        c.roll=0;auto flat=c.axes();
+        c.roll=std::atan2(dot(global(flat.up),right),dot(global(flat.right),right));
+    }
+    c.r=clamp(c.r,minR,250.);c.theta=clamp(c.theta,.002,pi-.002);
+    lastMove=total;
+}
+void App::turn(float dx,float dy){
+    if(drag==Drag::Scrub||(mode==Mode::Fall&&drag!=Drag::Look))return;
+    if(drag==Drag::Look){
+        auto& v=mode==Mode::Fall?fall.look:sim.view;
+        double factor=(mode==Mode::Fall?fall.camera().fov:v.fov)*1.4/H;
+        v.yaw=wrapped(v.yaw-dx*factor);v.pitch=clamp(v.pitch+dy*factor,-pi*.499,pi*.499);
+        if(mode!=Mode::Fall)manual=true;
+    }else{
+        auto& v=sim.view;
+        v.phi=wrapped(v.phi-dx*3.1/H);
+        v.theta=clamp(v.theta-dy*2.15/H,.002,pi-.002);
+        autoOrbit=false;
+    }
+    lastMove=total;
+}
+void App::probe(Point p){
+    auto q=screenCoords(p,H,center());lab.x=q.x;lab.y=q.y;
+}
+void App::key(SDL_Scancode k,SDL_Keymod mods){
+    switch(k){
+    case SDL_SCANCODE_ESCAPE:
+        if(pane!=Pane::None)pane=Pane::None;
+        else if(!hud)hud=true;
+        else if(full)toggleFullscreen();
+        else running=false;
+        break;
+    case SDL_SCANCODE_1:setMode(Mode::Explore);break;
+    case SDL_SCANCODE_2:setMode(Mode::Fall);break;
+    case SDL_SCANCODE_3:setMode(Mode::Lab);break;
+    case SDL_SCANCODE_TAB:setMode(Mode((int(mode)+1)%3));break;
+    case SDL_SCANCODE_SPACE:togglePause();break;
+    case SDL_SCANCODE_F11:toggleFullscreen();break;
+    case SDL_SCANCODE_F12:save=true;saveUi=(mods&SDL_KMOD_SHIFT)!=0;break;
+    case SDL_SCANCODE_F3:perf=!perf;break;
+    case SDL_SCANCODE_F1:case SDL_SCANCODE_SLASH:hud=true;setPane(Pane::Help);break;
+    case SDL_SCANCODE_H:hud=!hud;pane=Pane::None;break;
+    case SDL_SCANCODE_R:resetView();break;
+    case SDL_SCANCODE_F:
+        if(mode!=Mode::Fall){
+            manual=!manual;
+            if(!manual)sim.view.yaw=sim.view.pitch=0;
+            hint(manual?"Free flight  ·  WASD to move":"Orbit camera  ·  Drag to orbit");
+        }else{fall.look.yaw=wrapped(fall.look.yaw+pi);fall.look.pitch=0;}
+        break;
+    case SDL_SCANCODE_B:sim.disk=!sim.disk;break;
+    case SDL_SCANCODE_O:if(mode!=Mode::Fall)autoOrbit=!autoOrbit;break;
+    case SDL_SCANCODE_G:grid=!grid;break;
+    case SDL_SCANCODE_P:hud=true;setPane(Pane::Parameters);break;
+    case SDL_SCANCODE_V:sim.layer=Layer((int(sim.layer)+1)%5);hint(layersText[int(sim.layer)]);break;
+    case SDL_SCANCODE_MINUS:case SDL_SCANCODE_EQUALS:{
+        int d=k==SDL_SCANCODE_MINUS?-1:1;
+        if(mode==Mode::Fall)speed=clamp(speed+d,0,5);
+        else rate=clamp(rate+d,0,9);
+        hint(clockLabel());break;}
+    case SDL_SCANCODE_LEFT:case SDL_SCANCODE_RIGHT:
+        if(mode==Mode::Fall){fall.seek(fall.progress+(k==SDL_SCANCODE_LEFT?-.01:.01));paused=true;}
+        break;
+    case SDL_SCANCODE_RETURN:if(mods&SDL_KMOD_ALT)toggleFullscreen();break;
+    default:break;
+    }
+}
+void App::handle(const SDL_Event& e){
+    auto pointer=[&](float x,float y){
+        int w=width,h=height;
+        if(!hidden)SDL_GetWindowSize(window,&w,&h);
+        return Point{x*W/std::max(1,w),y*H/std::max(1,h)};
+    };
+    auto over=[&]()->Hot*{
+        if(!hud)return nullptr;
+        for(auto it=areas.rbegin();it!=areas.rend();++it)if(it->box.has(mouse))return &*it;
+        return nullptr;
+    };
+    switch(e.type){
+    case SDL_EVENT_QUIT:case SDL_EVENT_WINDOW_CLOSE_REQUESTED:running=false;break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:drag=Drag::None;scrub={};break;
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:full=true;break;
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:full=false;break;
+    case SDL_EVENT_KEY_DOWN:
+        if(!e.key.repeat||e.key.scancode==SDL_SCANCODE_LEFT||e.key.scancode==SDL_SCANCODE_RIGHT)
+            key(e.key.scancode,e.key.mod);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:{
+        mouse=pointer(e.button.x,e.button.y);initial=prev=mouse;mouseButton=e.button.button;
+        if(auto* hit=over()){
+            if(hit->action && mouseButton==SDL_BUTTON_LEFT){
+                if(hit->drag){scrub=hit->action;drag=Drag::Scrub;}
+                hit->action(mouse.x,mouse.y);
+            }
+            break;
+        }
+        if(pane!=Pane::None){pane=Pane::None;break;}
+        if(mode==Mode::Lab&&lab.tab==Instrument::Ray&&hud&&mouseButton==SDL_BUTTON_LEFT){
+            drag=Drag::Probe;probe(mouse);
+        }else if(mode==Mode::Fall||mouseButton==SDL_BUTTON_RIGHT||manual)drag=Drag::Look;
+        else drag=Drag::Orbit;
+        break;}
+    case SDL_EVENT_MOUSE_MOTION:{
+        mouse=pointer(e.motion.x,e.motion.y);auto d=mouse-prev;hoveredAt=total;prev=mouse;
+        if(drag==Drag::Scrub&&scrub)scrub(mouse.x,mouse.y);
+        else if(drag==Drag::Probe)probe(mouse);
+        else if(drag==Drag::Look||drag==Drag::Orbit)turn(d.x,d.y);
+        break;}
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if(e.button.button==mouseButton){drag=Drag::None;scrub={};}
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:{
+        if(pane==Pane::Help)break;
+        double dir=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-1:1;
+        double factor=std::exp(-.095*dir*e.wheel.y);
+        if(mode==Mode::Fall){
+            fall.look.fov=clamp(fall.camera().fov*factor,34*rad,245*rad);fall.autoLens=false;
+        }else if(manual||(SDL_GetModState()&SDL_KMOD_CTRL))
+            sim.view.fov=clamp(sim.view.fov*factor,6*rad,125*rad);
+        else{
+            auto& r=sim.view.r;double near=orbit::horizon(sim.spin)+.035;
+            r=clamp(near+(r-near)*factor,near+.0001,250.);
+        }
+        lastMove=total;break;}
+    default:break;
+    }
+}
+void App::update(double dt,bool instant){
+    double raw=dt;dt=std::min(.1,dt);total+=dt;delta=dt;
+    bool runningFall=mode==Mode::Fall&&!paused&&fall.progress<fallLimit;
+    read.tick(raw,renderer.stats,quality,runningFall||total-lastMove<.2);
+    if(!hidden&&SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS){
+        auto keys=SDL_GetKeyboardState(nullptr);
+        auto axis=[&](SDL_Scancode a,SDL_Scancode b)->double{return int(keys[a])-int(keys[b]);};
+        double step=dt*(keys[SDL_SCANCODE_LSHIFT]?3.:1.);
+        if(mode!=Mode::Fall){
+            V input={axis(SDL_SCANCODE_W,SDL_SCANCODE_S),axis(SDL_SCANCODE_E,SDL_SCANCODE_Q),axis(SDL_SCANCODE_D,SDL_SCANCODE_A)};
+            if(input.length()>0)move(input.unit(),step);
+            double az=axis(SDL_SCANCODE_RIGHT,SDL_SCANCODE_LEFT);
+            double el=axis(SDL_SCANCODE_DOWN,SDL_SCANCODE_UP);
+            if(az||el){sim.view.phi+=az*step;sim.view.theta=clamp(sim.view.theta+el*step,.002,pi-.002);lastMove=total;}
+        }
+        auto& v=mode==Mode::Fall?fall.look:sim.view;
+        const double roll=axis(SDL_SCANCODE_X,SDL_SCANCODE_Z);
+        if(roll){v.roll=wrapped(v.roll+roll*step*.6);lastMove=total;}
+    }
+    sim.view.r=clamp(sim.view.r,orbit::horizon(sim.spin)+.035,250.);
+    if(mode==Mode::Fall){
+        if(sim.spin!=fall.plunge.spin()){fall=Flight(sim.spin);paused=true;}
+        if(!paused){fall.seek(fall.progress+dt*speeds[speed]/36.);if(fall.progress>=1)paused=true;}
+    }else{
+        if(!paused){
+            sim.time+=dt*rates[rate];
+            if(follow)sim.view.phi+=dt*rates[rate]*orbit::frameDrag(sim.view.r,sim.spin,sim.view.theta);
+        }
+        if(autoOrbit)sim.view.phi+=dt*.095;
+        sim.view.phi=wrapped(sim.view.phi);
+    }
+    shown=sim;
+    if(mode==Mode::Fall){
+        shown.view=fall.camera();shown.time=fall.local.tKS;
+        double r=fall.local.r;
+        shown.exposure-=std::log2(1.+10./(r*r))+1.24*r/(r+.6);
+    }
+    double target=reserved();
+    slide=instant?target:mix(slide,target,1.-std::exp(-dt*17.));
+    if(std::abs(slide-target)<.08)slide=target;
+    if(total-lastSensor>.45){lastSensor=total;renderer.sensors();}
+    bool motion=runningFall||total-lastMove<.24||slide!=target;
+    float renderScale=quality==Quality::Adaptive&&motion?read.scale:1;
+    Quality q=quality==Quality::Adaptive&&!motion?Quality::Precision:quality;
+    active=renderer.prepare(shown,width,height,renderScale,q,float(slide)/H,0);
+}
+void App::draw(){
+    if(!hidden&&hud!=SDL_CursorVisible()){
+        if(hud)SDL_ShowCursor();else SDL_HideCursor();
+    }
+    if(mode==Mode::Fall&&hud){
+        auto& obs=fall.distant;
+        Scene external=sim;external.layer=Layer::Thermal;
+        external.view={obs.r,obs.theta,obs.phi,0,0,0,obs.fov,false,false};
+        external.time=obs.observerKS;
+        int iw=std::max(384,int(std::round(307*px))),ih=int(std::round(iw/1.75));
+        auto scope=renderer.prepare(external,iw,ih,1,Quality::Native);
+        renderer.render(external,scope,iw,ih,true);
+    }
+    auto& frame=renderer.render(shown,active,width,height);
+    if(save&&!saveUi)saveFrame(false);
+    ui.begin(width,height,px);areas.clear();
+    if(hud){compose();frame.bind();ui.draw(renderer.remote.display.id);}
+    if(save&&saveUi)saveFrame(true);
+    save=false;ensureGL("Interface");
+}
+void App::saveFrame(bool withHud){
+    try{
+        auto now=std::chrono::system_clock::now();
+        auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        auto name="Umbra-"+std::to_string(ms)+(withHud?"-instruments.png":".png");
+        savePNG(exports/name,renderer.primary.display);
+        hint("Saved to Pictures / Umbra");
+        std::cout<<"Saved "<<name<<"\n";
+    }catch(const std::exception& e){hint(e.what());}
+}
+}

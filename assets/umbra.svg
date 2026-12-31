@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="space" cx=".33" cy=".34" r=".69">
+      <stop stop-color="#3b3647"/><stop offset=".45" stop-color="#1a202f"/>
+      <stop offset="1" stop-color="#070911"/>
+    </radialGradient>
+    <linearGradient id="surface" x1=".08" y1=".28" x2=".9" y2=".7">
+      <stop stop-color="#fffef8"/><stop offset=".25" stop-color="#fff6e7"/>
+      <stop offset=".6" stop-color="#ffc488"/><stop offset=".89" stop-color="#fb7a3a"/><stop offset="1" stop-color="#c44526"/>
+    </linearGradient>
+    <linearGradient id="across" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#ff8841"/><stop offset=".19" stop-color="#fffceb"/>
+      <stop offset=".40" stop-color="#fff1c7"/><stop offset=".70" stop-color="#ffb35a"/>
+      <stop offset="1" stop-color="#f7672b"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".3" y2="1">
+      <stop stop-color="#687687"/><stop offset="1" stop-color="#121723"/>
+    </linearGradient>
+    <filter id="light" x="-60%" y="-100%" width="220%" height="300%">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
+    <path id="halo" d="M-421 5C-321-12-257-18-230-100C-162-322 160-320 230-100C257-18 321-12 421 5C255-14 239-10 200-65C98-230-93-230-190-64C-225-6-272-15-421 5Z"/>
+    <path id="disc" d="M-428 4Q-28-52 428 4Q6 115-428 4Z"/>
+    <clipPath id="tile"><rect x="27" y="27" width="970" height="970" rx="219"/></clipPath>
+  </defs>
+  <rect x="27" y="27" width="970" height="970" rx="219" fill="url(#space)" stroke="url(#rim)" stroke-width="5"/>
+  <g clip-path="url(#tile)">
+    <g transform="translate(512 506) rotate(-17)">
+      <circle r="208" fill="#020204"/>
+      <g filter="url(#light)" fill="#ff853e">
+        <use href="#halo"/><use href="#halo" transform="scale(1,-1)"/><use href="#disc"/>
+      </g>
+      <use href="#halo" transform="scale(1,-1)" fill="url(#surface)"/>
+      <use href="#halo" fill="url(#surface)"/>
+      <circle r="147" fill="#010205" stroke="url(#surface)" stroke-width="8"/>
+      <use href="#disc" fill="url(#across)"/>
+      <path d="M-410 4Q-120-8 388 4Q-70 25-410 4Z" fill="#fffef2" opacity=".86"/>
+      <path d="M-357 37Q-59 124 308 49" fill="none" stroke="url(#across)" stroke-width="7" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

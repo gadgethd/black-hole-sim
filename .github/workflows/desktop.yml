@@ -1,0 +1,130 @@
+name: Build desktop packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows-x64
+            host: windows-2025
+            triplet: x64-windows-static
+          - name: macOS-arm64
+            host: macos-15
+            triplet: arm64-osx
+          - name: macOS-x64
+            host: macos-15-intel
+            triplet: x64-osx
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_DISABLE_METRICS: '1'
+      VCPKG_MAX_CONCURRENCY: '3'
+      TRIPLET: ${{ matrix.triplet }}
+      ARCHIVE: Umbra-${{ matrix.name }}.zip
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out vcpkg
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/vcpkg
+          ref: 9eec002df1cd109f8f104cd966a763daf9751489 # 2026.10.16
+          path: vcpkg
+          persist-credentials: false
+
+      - name: Build Windows executable and run numerical tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          ./vcpkg/vcpkg.exe install sdl3 'freetype[core,zlib]' libpng --triplet $env:TRIPLET
+          cmake -S . -B build -A x64 -DUMBRA_CUDA=OFF -DBUILD_TESTING=ON `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DVCPKG_INSTALLED_DIR=$env:VCPKG_ROOT/installed" `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build --config Release --parallel 3
+          ctest --test-dir build -C Release --output-on-failure
+          cmake --install build --config Release --prefix package/Umbra
+
+      - name: Test Windows renderer with Mesa and archive the hardware build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # The runner lacks a graphics card. Keep the test driver entirely
+          # separate from the package that will use the user's native driver.
+          $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z'
+          Invoke-WebRequest -Uri $url -OutFile build/mesa.7z -MaximumRetryCount 3
+          if ((Get-FileHash build/mesa.7z -Algorithm SHA256).Hash -ne '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c') {
+            throw 'Mesa archive checksum mismatch'
+          }
+          Copy-Item package/Umbra build/smoke -Recurse
+          7z e build/mesa.7z -obuild/smoke x64/opengl32.dll x64/libgallium_wgl.dll
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          cmake "-DEXE=$pwd/build/smoke/umbra.exe" "-DDATA=$pwd/build/smoke" `
+            "-DIMAGE=$pwd/verify/frame.png" -DSTATIC_RUNTIME=ON -P cmake/Verify.cmake
+          Compress-Archive -Path package/Umbra -DestinationPath $env:ARCHIVE -CompressionLevel Fastest
+
+      - name: Build macOS application and run numerical tests
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          set -eu
+          ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          ./vcpkg/vcpkg install sdl3 'freetype[core,zlib]' libpng --triplet "$TRIPLET"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUMBRA_CUDA=OFF -DBUILD_TESTING=ON \
+            "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            "-DVCPKG_TARGET_TRIPLET=$TRIPLET" "-DVCPKG_INSTALLED_DIR=$VCPKG_ROOT/installed"
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure
+          cmake --install build --prefix package
+
+      - name: Check, sign and test macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eu
+          app="$PWD/package/Umbra.app"
+          exe="$app/Contents/MacOS/Umbra"
+          plutil -lint "$app/Contents/Info.plist"
+          otool -L "$exe"
+          if otool -L "$exe" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)'; then
+              echo "Unexpected non-system dependency in the app"
+              exit 1
+          fi
+          codesign --force --timestamp=none --sign - "$app"
+          codesign --verify --strict "$app"
+          cmake "-DEXE=$exe" "-DDATA=$app/Contents/Resources" \
+            "-DIMAGE=$PWD/verify/frame.png" -DSTATIC_RUNTIME=ON -P cmake/Verify.cmake
+          ditto -c -k --keepParent "$app" "$ARCHIVE"
+
+      - name: Preserve desktop archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Umbra-${{ matrix.name }}
+          path: ${{ env.ARCHIVE }}
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Preserve verification image separately
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Capture-${{ matrix.name }}
+          path: verify/frame.png
+          if-no-files-found: error
