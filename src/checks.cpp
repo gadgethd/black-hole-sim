@@ -509,11 +509,33 @@ void verifyControls(App& a){
     click(a.W*.73f,a.H-51);require(a.paused&&a.fall.progress>.68&&a.fall.distant.valid,"Plunge scrub and synchronization");
     click(75,130);require(a.sim.mass==10,"Mass selection");
     click(a.W-195,226);
-    require(a.dualView()&&a.renderer.remote.display.w==a.width-a.width/2,"Dual telescope");
-    require(a.active.width==a.width/2&&a.renderer.primary.display.w==a.width,"Two half-width sensors");
+    auto split=[&](float scale){
+        const auto& local=a.renderer.primary;
+        const auto& far=a.renderer.remote.display;
+        int w=a.width/2,h=a.height;
+        require(a.dualView()&&a.localWidth()==w&&far.w==a.width-w&&far.h==h,"Dual telescope");
+        require(local.display.w==a.width&&local.display.h==h&&a.active.shiftX==0&&
+                a.active.aspect==float(w)/h,"Two half-width sensors");
+        require(a.active.width==std::lround(w*scale)&&a.active.height==std::lround(h*scale)&&
+                local.light.w==a.active.width&&local.light.h==a.active.height,"Adaptive split ray grid");
+    };
+    // At low throughput a software renderer may already have scaled the
+    // local rays. The split on the physical display must never move.
+    split(a.read.scale);
+    a.read=Readout{};a.read.scale=.75f;
     key(SDL_SCANCODE_H);
-    require(!a.hud&&a.dualView()&&a.active.shiftX==0,"Unobstructed split frame");
+    require(!a.hud,"Unobstructed split frame");split(.75f);
+    // With no overlay, the right side must be a pixel-exact telescope
+    // image, including the spare column on an odd-width display.
+    auto& far=a.renderer.remote.display;
+    auto& combined=a.renderer.primary.display;
+    std::vector<unsigned char> original(size_t(far.w)*far.h*4),copied(original.size());
+    far.bind();glReadPixels(0,0,far.w,far.h,GL_RGBA,GL_UNSIGNED_BYTE,original.data());
+    combined.bind();glReadPixels(a.width/2,0,far.w,far.h,GL_RGBA,GL_UNSIGNED_BYTE,copied.data());
+    require(original==copied,"Telescope pixels in split frame");
+    a.read=Readout{};
     key(SDL_SCANCODE_H);
+    split(1.f);
     key(SDL_SCANCODE_T);require(!a.dualView(),"Return to inset");
     a.key(SDL_SCANCODE_L,SDL_KMOD_NONE);
     require(a.proper,"Proper clock toggle");
