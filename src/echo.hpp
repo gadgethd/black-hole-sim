@@ -23,16 +23,16 @@ struct Sample {
 };
 
 struct Curve {
+    static constexpr int radius = int(cutoff*sigma*bins/(2*pi));
+    static_assert(2*radius < bins);
     std::array<Sample, samples> data{};
     double peak = 0;
 
     void build(const std::vector<RayValue>& histogram) {
         static_assert(bins % samples == 0);
         constexpr int stride = bins / samples;
-        constexpr int radius = int(cutoff*sigma*bins/(2*pi));
-        static_assert(2*radius < bins);
         // Bin zero and sample zero are both centered at zero. The Gaussian
-        // represents source brightness, so its peak, not its integral, is 1.
+        // represents source brightness and its peak equals one.
         static const auto kernel = [] {
             std::array<double, 2*radius+1> k{};
             for (int i = -radius; i <= radius; ++i)
