@@ -2,6 +2,7 @@
 #include "engine.hpp"
 #include "gl.hpp"
 #include "disk.hpp"
+#include "echo.hpp"
 #include <memory>
 #include <array>
 
@@ -33,6 +34,13 @@ struct Render {
     GLuint vao=0,atlas=0,flux=0,planck=0,visible=0,bufferTex=0;
     Target flow;
     Program gas,radiance,bufferShade,refine,refineBuffer,down,up,develop,geodesic;
+    Program collect,mark,subray;
+    Target histogram,mask,parents,bundles;
+    echo::Curve curve;
+    Scan measured{};
+    double measuredRadius=0;
+    int edges=0,subrings=0,edgeSide=0,ringSide=0;
+    int extraRays() const {return edges*sq(edgeSide)+subrings*sq(ringSide);}
     int maxSize=0;
     GpuMeter traceMeter,shadeMeter;
     OpticalPath primary,remote;
@@ -53,6 +61,8 @@ struct Render {
     const Target& render(const Scene& scene,const Scan& scan,int w,int h,bool telescope=false,
                          int combinedWidth=0);
     void traceGL(const Scan& scan,Target& target);
+    void photometer(const Scene& scene,const Scan& scan);
+    void prepareDetector(const Scan& scan);
     void measure(bool sync);
     std::vector<RayValue> readback(const Scan& scan,bool gpu);
     void present();

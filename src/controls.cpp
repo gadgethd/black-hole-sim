@@ -353,7 +353,7 @@ void App::help(){
     paragraph(0,"Natural units",{"Distance M is GM/c². Time M is GM/c³.","Changing mass scales lengths and clocks.","The same view in M preserves the shadow."});
     paragraph(1,"Light and color",{"Rays end on the thin disc, the sky or in shadow.","Brightness includes the fourth power of g.","V cycles layers, including 360–830 nm light."});
     paragraph(2,"Fall",{"Press T to compare clocks or L for real time.","The telescope can receive only light emitted","before the plunge crosses the horizon."});
-    paragraph(3,"Science Lab",{"Pick a ray in the main view. Drag the path plot","to change the projection. Use the other tabs","for circular orbits and causal structure."});
+    paragraph(3,"Science Lab",{"Pick a ray and rotate the path plot. Study","orbits and light cones. In Echoes, drag the","light curve to move the orbiting emitter."});
 }
 void App::diagnostics(){
     float y=(sim.layer==Layer::Thermal?96.f:200.f)+(mode==Mode::Fall?106.f:manual?48.f:0.f);

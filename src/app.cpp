@@ -259,7 +259,8 @@ void App::key(SDL_Scancode k,SDL_Keymod mods){
     case SDL_SCANCODE_F9:
         if(mode==Mode::Fall)exportFall();
         else if(mode==Mode::Lab&&lab.tab==Instrument::Ray)exportRay();
-        else hint("Choose Fall or the photon inspector to export measurements");
+        else if(mode==Mode::Lab&&lab.tab==Instrument::Echoes)exportEcho();
+        else hint("Choose Fall, Photons or Echoes to export measurements");
         break;
     case SDL_SCANCODE_F11:toggleFullscreen();break;
     case SDL_SCANCODE_F12:save=true;saveUi=(mods&SDL_KMOD_SHIFT)!=0;break;
@@ -404,6 +405,12 @@ void App::update(double dt,bool instant){
         sim.view.phi=wrapped(sim.view.phi);
     }
     shown=sim;
+    if(mode==Mode::Lab&&lab.tab==Instrument::Echoes&&sim.disk){
+        double r=lab.emitter=clamp(lab.emitter,orbit::isco(sim.spin),sim.outer);
+        shown.emitter=r;
+        shown.emitterPhase=wrapped(echo::phase0+orbit::omega(r,sim.spin)*sim.time-sim.view.phi);
+        shown.background=lab.dimDisc?.015:1.;
+    }
     if(mode==Mode::Fall){
         shown.view=fallCamera();shown.time=fall.local.tKS;
         double r=fall.local.r;

@@ -89,21 +89,24 @@ void App::criticalCurve(){
         hot(label,"Vacuum capture boundary. Turn off the disc with B.",[this]{critical=false;});
     }
 }
+void writePhotonCSV(const fs::path& file,const Scene& s,double x,double y){
+    Ray ray(s,x,y,.009);
+    if(!file.parent_path().empty())fs::create_directories(file.parent_path());
+    std::ofstream out(file);
+    out<<"r_M,theta_rad,phi_KS_rad,t_lookback_M,x_KS_M,y_KS_M,z_KS_M,spin,mass_solar,E,Lz_M,Q_M2\n";
+    out<<std::setprecision(16);
+    for(auto& node:ray.path){
+        V p=node.position(s.spin);
+        out<<node.r<<','<<node.theta<<','<<node.phi<<','<<node.delay<<','<<p.x<<','<<p.y<<','<<p.z<<','
+           <<s.spin<<','<<s.mass<<','<<ray.hit.E<<','<<ray.hit.L<<','<<ray.hit.Q<<'\n';
+    }
+    if(!out.flush())throw std::runtime_error("Could not write the CSV file.");
+}
 void App::exportRay(){
-    Ray ray(shown,lab.x,lab.y,.009);
     try{
-        fs::create_directories(exports);
         auto t=std::chrono::system_clock::now().time_since_epoch();
         auto file=exports/("Ray-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(t).count())+".csv");
-        std::ofstream out(file);
-        out<<"r_M,theta_rad,phi_KS_rad,t_lookback_M,x_KS_M,y_KS_M,z_KS_M,spin,mass_solar,E,Lz_M,Q_M2\n";
-        out<<std::setprecision(16);
-        for(auto& node:ray.path){
-            V p=node.position(shown.spin);
-            out<<node.r<<','<<node.theta<<','<<node.phi<<','<<node.delay<<','<<p.x<<','<<p.y<<','<<p.z<<','
-               <<shown.spin<<','<<shown.mass<<','<<ray.hit.E<<','<<ray.hit.L<<','<<ray.hit.Q<<'\n';
-        }
-        if(!out.flush())throw std::runtime_error("Could not write the CSV file.");
+        writePhotonCSV(file,shown,lab.x,lab.y);
         hint("Trajectory saved to Pictures / Umbra");
     }catch(const std::exception&){hint("Could not save the trajectory");}
 }
@@ -329,25 +332,30 @@ void App::laboratory(){
     Rect rail{W-w-25,95,w,696};
     if(pane!=Pane::Parameters&&pane!=Pane::Settings){
         panel(rail);
-        float x=rail.x+15,y=rail.y+15,sw=(rail.w-36)/3;
-        const char* names[]={"Photons","Orbits","Spacetime"};
-        for(int j=0;j<3;++j){
+        float x=rail.x+15,y=rail.y+15,sw=(rail.w-39)/4;
+        const char* names[]={"Photons","Orbits","Spacetime","Echoes"};
+        for(int j=0;j<4;++j){
             Rect b{x+j*(sw+3),y,sw,38};
             bool on=int(lab.tab)==j;
             ui.box(b,10,on?Color(0x273d45):hover(b)?Color(0x252e3a):soft);
-            ui.text(names[j],b.mid(),13.5f,on?aqua:white,Medium);
-            hot(b,"",[this,j]{lab.tab=Instrument(j);lab.expand=false;});
+            ui.text(names[j],b.mid(),sw<80?12.f:13.f,on?aqua:white,Medium);
+            hot(b,j==3?"Track images of an orbiting hot spot":"",[this,j]{
+                lab.tab=Instrument(j);lab.expand=false;
+                if(lab.tab==Instrument::Echoes&&sim.layer!=Layer::Visible)sim.layer=Layer::Thermal;
+            });
         }
         Rect d{rail.x+18,y+55,w-36,rail.h-80};
         if(lab.tab==Instrument::Ray)rayPlot(d);
         else if(lab.tab==Instrument::Orbits)orbitPlot(d);
-        else spacetimePlot(d);
+        else if(lab.tab==Instrument::Spacetime)spacetimePlot(d);
+        else echoPlot(d);
     }
     ui.gradient({0,H-140,W,140},Color(0x03060b,0),Color(0x03060b,.96));
     float y=H-54;
-    ui.text(lab.tab==Instrument::Ray?"Photon inspector":lab.tab==Instrument::Orbits?"Circular orbits":"Light cones",
-        33,y-14,21,white,Medium);
-    ui.text(lab.tab==Instrument::Ray?"Pick a point in the image to trace its ray.":"Change the spin in Parameters.",
+    const char* titles[]={"Photon inspector","Circular orbits","Light cones","Light echoes"};
+    ui.text(titles[int(lab.tab)],33,y-14,21,white,Medium);
+    ui.text(lab.tab==Instrument::Ray?"Pick a point in the image to trace its ray.":
+        lab.tab==Instrument::Echoes?"Drag the light curve to set the phase.":"Change the spin in Parameters.",
         33,y+14,13.3,secondary);
     transport(center(),y);
     tool({W-w-90,y-21,42,42},Icon::Layers,"Observation layers  ·  V",[this]{setPane(Pane::Layers);},pane==Pane::Layers||sim.layer!=Layer::Thermal);

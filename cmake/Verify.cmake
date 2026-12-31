@@ -23,7 +23,9 @@ foreach(_line IN LISTS _tiles)
     endif()
 endforeach()
 foreach(_file assets/fonts/Inter-LICENSE.txt assets/fonts/SourceCodePro-LICENSE.md
-              assets/sky/README.md shaders/geodesic.frag shaders/color.glsl licenses/ThirdParty.txt)
+              assets/sky/README.md shaders/geodesic.frag shaders/color.glsl
+              shaders/collect.vert shaders/collect.frag shaders/mark.frag shaders/subray.frag shaders/quadrature.glsl
+              licenses/ThirdParty.txt)
     if(NOT EXISTS "${DATA}/${_file}")
         message(FATAL_ERROR "Missing ${_file}")
     endif()
@@ -43,7 +45,7 @@ endif()
 execute_process(
     COMMAND "${EXE}" --portable --validate --test-controls --size 640x360 --capture "${IMAGE}"
     WORKING_DIRECTORY "${_dir}"
-    RESULT_VARIABLE _result TIMEOUT 900)
+    RESULT_VARIABLE _result TIMEOUT 1200)
 if(NOT "${_result}" STREQUAL "0")
     message(FATAL_ERROR "Installed renderer exited with ${_result}")
 endif()

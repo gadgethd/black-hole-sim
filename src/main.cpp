@@ -21,7 +21,8 @@ struct Options {
     Pane pane=Pane::None;
     Layer layer=Layer::Thermal;
     double progress=0,mass=-1,spin=-2,cameraR=-1,theta=-1,phi=0,fov=0,roll=360,yaw=0,time=0,outer=0,sky=-1,exposure=0;
-    fs::path capture,profile,gallery,track;
+    fs::path capture,profile,gallery,track,lightCurve,trajectory;
+    double emitter=8,rayX=-.31,rayY=.49;
     Str scenario="motion";
 };
 void usage(){
@@ -29,14 +30,15 @@ void usage(){
 
   umbra [--windowed | --fullscreen] [--display N] [--size 1600x900]
         [--portable] [--no-vsync] [--quality adaptive|native|precision]
-        [--mode explore|fall|lab] [--progress 0..1] [--compare] [--proper-clock] [--lab ray|orbit|time]
+        [--mode explore|fall|lab] [--progress 0..1] [--compare] [--proper-clock]
+        [--lab ray|orbit|time|echo] [--ray X Y] [--ray-csv FILE] [--emitter M] [--echo-csv FILE]
         [--preset 0..5] [--mass SOLAR] [--spin -0.998..0.998] [--radius M]
         [--theta DEG] [--phi DEG] [--roll DEG] [--fov DEG] [--yaw DEG]
         [--time M] [--outer M] [--no-disc] [--sky GAIN] [--ev STOPS]
         [--layer thermal|shift|temperature|order|delay|visible] [--critical] [--stats] [--paused]
         [--capture IMAGE.png] [--clean] [--frames N] [--list-displays]
         [--validate] [--validate-4k] [--test-controls] [--gallery DIRECTORY] [--fall-csv FILE]
-        [--benchmark N] [--scenario motion|stationary|fall] [--profile FILE.csv]
+        [--benchmark N] [--scenario motion|stationary|fall|echo|echo-motion] [--profile FILE.csv]
         [--present]
 
 Controls are available in the app with F1. A capture or benchmark creates a
@@ -89,7 +91,14 @@ Options parse(int argc,char** argv){
         else if(arg=="--list-displays")o.list=true;
         else if(arg=="--quality")o.quality=Quality(index({"adaptive","native","precision"}));
         else if(arg=="--mode")o.mode=Mode(index({"explore","fall","lab"}));
-        else if(arg=="--lab"){o.mode=Mode::Lab;o.tool=Instrument(index({"ray","orbit","time"}));}
+        else if(arg=="--lab"){o.mode=Mode::Lab;o.tool=Instrument(index({"ray","orbit","time","echo"}));}
+        else if(arg=="--ray"){
+            o.mode=Mode::Lab;o.tool=Instrument::Ray;
+            o.rayX=number(-50,50);o.rayY=number(-1,1);
+        }
+        else if(arg=="--emitter"){o.mode=Mode::Lab;o.tool=Instrument::Echoes;o.emitter=number(1,100);}
+        else if(arg=="--ray-csv"){o.mode=Mode::Lab;o.tool=Instrument::Ray;o.trajectory=fs::u8path(next());}
+        else if(arg=="--echo-csv"){o.mode=Mode::Lab;o.tool=Instrument::Echoes;o.lightCurve=fs::u8path(next());}
         else if(arg=="--panel")o.pane=Pane(index({"none","parameters","settings","presets","playback","help","layers"}));
         else if(arg=="--layer")o.layer=Layer(index({"thermal","shift","temperature","order","delay","visible"}));
         else if(arg=="--size"){
@@ -105,7 +114,11 @@ Options parse(int argc,char** argv){
         else if(arg=="--display")o.display=integer(0,1000);
         else if(arg=="--frames")o.frames=integer(1,10000000);
         else if(arg=="--benchmark")o.benchmark=integer(1,1000000);
-        else if(arg=="--scenario"){o.scenarioSet=true;o.scenario=next();if(o.scenario!="fall"&&o.scenario!="motion"&&o.scenario!="stationary")throw std::runtime_error("Unknown benchmark scenario.");}
+        else if(arg=="--scenario"){
+            o.scenarioSet=true;o.scenario=next();
+            if(o.scenario!="fall"&&o.scenario!="motion"&&o.scenario!="stationary"&&
+               o.scenario!="echo"&&o.scenario!="echo-motion")throw std::runtime_error("Unknown benchmark scenario.");
+        }
         else if(arg=="--profile")o.profile=fs::u8path(next());
         else if(arg=="--fall-csv")o.track=fs::u8path(next());
         else if(arg=="--capture")o.capture=fs::u8path(next());
@@ -126,7 +139,12 @@ Options parse(int argc,char** argv){
         else if(arg=="--ev")o.exposure=number(-6,4);
         else throw std::runtime_error("Unknown argument "+arg);
     }
+    if(!o.lightCurve.empty()&&(o.mode!=Mode::Lab||o.tool!=Instrument::Echoes||o.benchmark||o.noDisk))
+        throw std::runtime_error("Choose Echoes with an emitting disc to export a light curve.");
+    if(!o.trajectory.empty()&&(o.mode!=Mode::Lab||o.tool!=Instrument::Ray||o.benchmark))
+        throw std::runtime_error("Choose the photon inspector to export a trajectory.");
     if(o.mode==Mode::Fall&&!o.scenarioSet)o.scenario="fall";
+    if(o.mode==Mode::Lab&&o.tool==Instrument::Echoes&&!o.scenarioSet)o.scenario="echo";
     return o;
 }
 fs::path resourceRoot(){
@@ -238,6 +256,7 @@ void apply(App& a,const Options& o){
     view.yaw=o.yaw*rad;
     if(o.roll<360)view.roll=o.roll*rad;
     s.layer=o.layer;a.lab.tab=o.tool;a.quality=o.quality;
+    a.lab.x=o.rayX;a.lab.y=o.rayY;a.lab.emitter=o.emitter;
     a.hud=!o.noHud;a.perf=o.stats;a.critical=o.critical;a.compare=o.compare;a.proper=o.proper;a.paused=o.paused;a.pane=o.pane;
     a.lastMove=-1;a.toastEnd=0;
 }
@@ -257,7 +276,7 @@ void gallery(App& a,const fs::path& path){
     }
     a.fall.seek(.68);a.compare=true;take("comparison");a.compare=false;
     a.setMode(Mode::Lab);
-    for(int j=0;j<3;j++){
+    for(int j=0;j<4;j++){
         a.lab.tab=Instrument(j);take(Str("lab-")+std::to_string(j));
     }
     a.sim.layer=Layer::Shift;a.lab.tab=Instrument::Ray;take("shift");
@@ -266,7 +285,8 @@ void gallery(App& a,const fs::path& path){
 }
 int run(int argc,char** argv){
     Options o=parse(argc,argv);
-    const bool automated=o.benchmark||o.validate||o.test||!o.capture.empty()||!o.gallery.empty();
+    const bool automated=o.benchmark||o.validate||o.test||!o.capture.empty()||!o.gallery.empty()
+                         ||!o.lightCurve.empty()||!o.trajectory.empty();
     if(!o.track.empty()){
         Scene s=presetScene(o.preset);
         writePlungeCSV(o.track,o.spin>-2?o.spin:s.spin,o.mass>0?o.mass:s.mass);
@@ -304,11 +324,15 @@ int run(int argc,char** argv){
     if(o.test)verifyControls(app);
     apply(app,o);
     if(o.benchmark)benchmark(app,o.benchmark,o.scenario,!hidden,o.profile);
-    if(!o.capture.empty()){
+    if(!o.capture.empty()||!o.lightCurve.empty()||!o.trajectory.empty()){
         app.update(0,true);app.draw();
         if(!hidden){app.renderer.present();SDL_GL_SwapWindow(platform.w);}
-        savePNG(o.capture,app.renderer.primary.display);
-        std::cout<<"Captured "<<o.capture.filename().u8string()<<"\n";
+        if(!o.lightCurve.empty())writeEchoCSV(o.lightCurve,app.shown,app.active,app.renderer);
+        if(!o.trajectory.empty())writePhotonCSV(o.trajectory,app.shown,app.lab.x,app.lab.y);
+        if(!o.capture.empty()){
+            savePNG(o.capture,app.renderer.primary.display);
+            std::cout<<"Captured "<<o.capture.filename().u8string()<<"\n";
+        }
     }
     if(!o.gallery.empty())gallery(app,o.gallery);
     if(automated)return 0;

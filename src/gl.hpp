@@ -80,10 +80,10 @@ struct Program {
         for(int i=0;i<2;++i){
             const auto name=i?frag:vert;
             auto src=readFile(root/"shaders"/name);
-            if(i&&!defines.empty())src.insert(src.find('\n')+1,defines+"\n");
+            if(!defines.empty())src.insert(src.find('\n')+1,defines+"\n");
             // GLSL 4.10 lacks a native include directive. Expand only the
             // shared shader modules shipped alongside this executable.
-            for(const char* module:{"color.glsl","geodesic.frag"}){
+            for(const char* module:{"color.glsl","geodesic.frag","quadrature.glsl"}){
                 std::string token=std::string("#include \"")+module+"\"";
                 auto at=src.find(token);
                 if(at!=std::string::npos){

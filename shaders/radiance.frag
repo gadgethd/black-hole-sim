@@ -23,6 +23,8 @@ uniform int width, height, layer;
 uniform float epochOffset;
 uniform float spin, inner, outer, invDx, peakQ, peakT, tNow, phiCamera;
 uniform float turbulence, skyGain, diskGain, tempScale;
+uniform vec4 emitter;   // centre radius, rate, current phase relative to the camera, width
+uniform vec2 backdrop;  // disc multiplier and Gaussian truncation radius
 const float pi=3.14159265358979323846;
 const float tau=2.*pi;
 float pow4(float x){return x*x*x*x;}
@@ -124,6 +126,14 @@ vec3 radiance(vec4 h,vec4 hx,vec4 hy){
     float modulator=turbulence>0.?structure(r,phi,t,h,hx,hy):1.;
     float edge=smoothstep(0.,.38,1.-r/outer);
     float emitted=max(q/peakQ*modulator*edge,0.);
+    if(emitter.x>0.){
+        // A local, orbiting excess in the source frame. Sample the phase
+        // at actual emission time separately along every lensed path.
+        float delta=h.y-order*8.+emitter.y*h.z-emitter.z;
+        vec2 u=vec2(r/emitter.x-1.,delta-tau*round(delta/tau))/emitter.w;
+        float excess=max(abs(u.x),abs(u.y))<=backdrop.y?exp(-.5*dot(u,u)):0.;
+        emitted=emitted*backdrop.x+6.*excess;
+    }
     float observed=emitted*pow4(min(g,16.));
     float kelvin=peakT*sqrt(sqrt(emitted));
     // A shifted Planck spectrum is exactly another Planck spectrum at

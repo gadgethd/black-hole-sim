@@ -176,6 +176,117 @@ void validateRadiance(Render& renderer){
     }
     std::cout<<"Thermal surface, "<<missing<<" dropouts in "<<sampled<<" interior samples.\n";
     require(sampled>500&&missing==0,"Thermal source dropout");
+
+    // Integrate unbinned light independently for every phase. This tests
+    // the angular sign, projected pixel area, time delay and order routing
+    // of the GPU detector without assuming exact floating-point bin edges.
+    scene.emitter=8.;scene.emitterPhase=echo::phase0;scene.background=0.;
+    measure(Layer::Visible);
+    double worstSpot=0;int bright=0;
+    std::array<echo::Sample,echo::samples> reference{};
+    double pixelArea=4.*s.aspect*sq(axes.tanHalf)/(w*h);
+    double omega=orbit::omega(scene.emitter,scene.spin);
+    double scale=disk::temperature(6.*renderer.table.peak,scene.mass,scene.edd,scene.spin);
+    for(int i=0;i<w*h;i++){
+        auto ray=endpoints[i];
+        if(ray.w<=0)continue;
+        double dr=(ray.x/scene.emitter-1.)/echo::sigma;
+        if(std::abs(dr)>echo::cutoff)continue;
+        int order=int(std::round(ray.y/8.));
+        double phi=ray.y-8.*order+omega*ray.z;
+        double x=(2.*(i%w+.5)/w-1)*s.aspect,y=2.*(i/w+.5)/h-1;
+        auto direction=axes.sight(x,y);
+        double wt=pixelArea*sq(sq(dot(direction,axes.forward)*ray.w));
+        auto signal=[&](double phase){
+            double angle=wrapped(phi-phase)/echo::sigma;
+            return std::abs(angle)>echo::cutoff?0.:std::exp(-.5*(sq(dr)+sq(angle)));
+        };
+        for(int k=0;k<echo::samples;k++){
+            double weight=wt*signal(2*pi*k/echo::samples);
+            auto& m=reference[k].image[std::min(2,order)];
+            m.flux+=weight;m.delay+=weight*ray.z;m.g+=weight*ray.w;
+        }
+        double amp=signal(scene.emitterPhase);
+        if(amp>.05){
+            auto rgb=photometry::sample(scale*std::pow(amp,.25)*ray.w);
+            V predicted{std::max(0.,rgb[0]),std::max(0.,rgb[1]),std::max(0.,rgb[2])};
+            V actual{light[i].x,light[i].y,light[i].z};
+            double e=(actual-predicted*gain).length()/(.02+gain*predicted.length());
+            require(std::isfinite(e),"Nonfinite retarded emission");
+            worstSpot=std::max(worstSpot,e);bright++;
+        }
+    }
+    double largest=0;
+    for(int j=0;j<echo::orders;j++){
+        V err{},sum{};
+        for(int k=0;k<echo::samples;k++){
+            const auto& r=reference[k].image[j];
+            auto& m=renderer.curve.data[k].image[j];
+            err=err+V{std::abs(m.flux-r.flux),std::abs(m.flux*m.delay-r.delay),std::abs(m.flux*m.g-r.g)};
+            sum=sum+V{r.flux,r.delay,r.g};
+        }
+        if(sum.x>0)largest=std::max({largest,err.x/sum.x,err.y/sum.y,err.z/sum.z});
+        else require(err.x==0,"Flux in an absent image order");
+    }
+    std::cout<<"Echoes, "<<bright<<" emitter samples, worst RGB error "<<worstSpot
+             <<", maximum relative L1 moment error "<<largest<<"\n";
+    require(largest<.001&&renderer.curve.peak>0.&&bright>3&&worstSpot<.014,"Light curve photometry");
+}
+void validateDetector(Render& renderer){
+    // Independently integrate one orbit. Averaging the angular Gaussian
+    // analytically removes all dependence on the ray's phase and delay.
+    // Read back both levels to check coverage, subpixel areas and seams.
+    Scene scene;
+    scene.emitter=8;scene.emitterPhase=echo::phase0;
+    constexpr int w=65,h=37; // deliberate partial mask tiles
+    auto s=renderer.prepare(scene,w,h,1,Quality::Settled,.31f,-.08f);
+    s.refine=1;
+    auto base=renderer.readback(s,renderer.cuda);
+    renderer.render(scene,s,w,h);
+    int count=renderer.extraRays();
+    require(renderer.subrings>0&&renderer.edges>0&&count>0&&count<=4194304,"Refined ray budget");
+    const auto& atlas=renderer.bundles;
+    std::vector<RayValue> rays(size_t(atlas.w)*atlas.h);
+    atlas.bind();glReadPixels(0,0,atlas.w,atlas.h,GL_RGBA,GL_FLOAT,rays.data());
+    const auto& list=renderer.parents;
+    std::vector<std::array<float,2>> pixels(size_t(list.w)*list.h);
+    list.bind();glReadPixels(0,0,list.w,list.h,GL_RG,GL_FLOAT,pixels.data());
+    ensureGL("Detector verification");
+    auto frame=s.view.axes();
+    double element=4.*s.aspect*sq(frame.tanHalf)/(w*h);
+    double norm=echo::sigma*std::erf(echo::cutoff/std::sqrt(2.))/std::sqrt(2*pi);
+    double exact[3]{},measured[3]{};
+    auto contribution=[&](RayValue v,double x,double y,int side){
+        if(!(v.w>0))return;
+        int order=std::min(2,int(std::round(v.y/8)));
+        double dr=(v.x/scene.emitter-1.)/echo::sigma;
+        if(std::abs(dr)>echo::cutoff)return;
+        auto d=frame.sight((2*x/w-1)*s.aspect+s.shiftX,(2*y/h-1)+s.shiftY);
+        double factor=dot(d,frame.forward)*v.w;
+        exact[order]+=norm*element*sq(sq(factor))*std::exp(-.5*sq(dr))/sq(side);
+    };
+    int k=0;
+    for(int i=0;i<renderer.edges+renderer.subrings;i++){
+        auto p=pixels[i];
+        require(p[0]>=0&&p[0]<w&&p[1]>=0&&p[1]<h,"Detector pixel address");
+        auto& parent=base[int(p[0])+w*int(p[1])];
+        require(parent.z!=-1.e10f,"Repeated detector pixel");
+        parent={0,0,-1.e10f,0};
+        int n=i<renderer.edges?renderer.edgeSide:renderer.ringSide;
+        for(int y=0;y<n;y++)for(int x=0;x<n;x++)
+            contribution(rays[k++],p[0]+(x+.5)/n,p[1]+(y+.5)/n,n);
+    }
+    require(k==count,"Detector bundle count");
+    for(int i=0;i<w*h;i++)contribution(base[i],i%w+.5,i/w+.5,1);
+    for(auto& row:renderer.curve.data)for(int j=0;j<3;j++)
+        measured[j]+=row.image[j].flux/echo::samples;
+    double worst=0;
+    for(int j=0;j<3;j++){
+        require(exact[j]>0&&std::isfinite(measured[j]),"Missing detector image order");
+        worst=std::max(worst,std::abs(measured[j]/exact[j]-1.));
+    }
+    std::cout<<"Refined light curve, "<<count<<" subrays, worst cycle mean error "<<worst<<"\n";
+    require(worst<.0003,"Emitter flux conservation");
 }
 double now(){return double(SDL_GetPerformanceCounter())/SDL_GetPerformanceFrequency();}
 }
@@ -208,6 +319,7 @@ void validate(App& app){
         require(e.hits[0]>200&&e.hits[1]>200&&e.hits[2]>200,"No dynamic range in transfer map");
     }
     validateRadiance(render);
+    validateDetector(render);
     app.sim=before;
     app.update(0,true);app.draw();
     auto& target=render.primary.display;
@@ -303,15 +415,28 @@ void verifyControls(App& a){
     click(a.center()-30,a.H*.48f);require(a.lab.x<0&&a.lab.y>0,"Probe selection");
     click(a.W-80,708);require(a.critical,"Analytic critical curve");
     key(SDL_SCANCODE_C);require(!a.critical,"Toggle critical curve");
-    click(a.W-25-a.railWidth()*.5f,126);require(a.lab.tab==Instrument::Orbits,"Orbits tab");
-    click(a.W-85,126);require(a.lab.tab==Instrument::Spacetime,"Spacetime tab");
+    auto tab=[&](Instrument instrument){
+        float sw=(a.railWidth()-39)/4;
+        click(a.W-10-a.railWidth()+int(instrument)*(sw+3)+sw/2,126);
+        require(a.lab.tab==instrument,"Lab tab");
+    };
+    tab(Instrument::Orbits);tab(Instrument::Spacetime);tab(Instrument::Echoes);
+    float chartX=a.W-7-a.railWidth(),chartW=a.railWidth()-36;
+    require(a.shown.emitter>0.&&a.renderer.curve.peak>0.,"Photometer");
+    click(chartX+53+.25f*(chartW-76),275);
+    require(a.paused&&std::abs(a.shown.emitterPhase-.5*pi)<1e-4,"Light curve scrub");
+    click(chartX+.5f*chartW,185);
+    require(std::abs(a.renderer.curve.at(a.shown.emitterPhase).total()/a.renderer.curve.peak-1)<1e-8,
+        "Find brightest phase");
+    click(chartX+chartW-20,665);require(!a.lab.dimDisc&&a.shown.background==1,"Emitter contrast");
     key(SDL_SCANCODE_V);require(a.sim.layer==Layer::Shift,"Change layer");
-    // Exercise both export formats in an isolated, disposable directory.
+    // Exercise each export in an isolated, disposable directory.
     const auto exports=a.exports;
     auto id=std::chrono::steady_clock::now().time_since_epoch().count();
     auto scratch=fs::temp_directory_path()/("umbra-check-"+std::to_string(id));
     require(fs::create_directory(scratch),"Creating the capture test directory");
     a.exports=scratch;
+    a.exportEcho();
     a.exportRay();
     a.exportFall();
     require(a.writing.valid(),"Starting the measurement export");
@@ -319,7 +444,7 @@ void verifyControls(App& a){
     key(SDL_SCANCODE_F12);
     require(a.writing.valid(),"Starting the PNG worker");
     a.writing.get();
-    bool png=false,csv=false,trajectory=false;
+    bool png=false,csv=false,trajectory=false,echoes=false;
     for(const auto& f:fs::directory_iterator(scratch)){
         if(f.path().extension()==".png")png=f.file_size()>1024;
         if(f.path().extension()==".csv"){
@@ -345,13 +470,21 @@ void verifyControls(App& a){
                     require(std::abs(n(21)+n(23)-n(19))<2.04e-8*tg,"CSV emission and reception time");
                 }
                 trajectory=rows==1002;
+            }else if(f.path().filename().u8string().find("Light-")==0){
+                std::ifstream stream(f.path());
+                Str row;int rows=0;
+                while(std::getline(stream,row)){
+                    require(std::count(row.begin(),row.end(),',')==30,"Light curve CSV columns");
+                    rows++;
+                }
+                echoes=rows==1+echo::samples*echo::orders;
             }else csv=f.file_size()>160;
         }
         fs::remove(f.path());
     }
     a.exports=exports;
     fs::remove(scratch);
-    require(png&&csv&&trajectory,"Screenshot and measurement exports");
+    require(png&&csv&&trajectory&&echoes,"Screenshot and measurement exports");
     key(SDL_SCANCODE_1);key(SDL_SCANCODE_H);require(!a.hud,"Hide interface");key(SDL_SCANCODE_H);
     key(SDL_SCANCODE_F);require(a.manual,"Free flight");
     a.move({1.,.2,.3},.25);step();require(a.sim.view.r<40,"Free flight translation");
@@ -363,8 +496,13 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
     std::vector<double> wall,kernel,shading;
     int utilSamples=0,peakDevice=0,peakApp=0,peakUtil=0;
     double util=0,minScale=100,avgScale=0;
-    const bool fall=name=="fall",idle=name=="stationary";
-    a.setMode(fall?Mode::Fall:Mode::Explore);a.paused=true;
+    const bool fall=name=="fall",idle=name=="stationary"||name=="echo";
+    const bool emitter=name=="echo"||name=="echo-motion";
+    a.setMode(fall?Mode::Fall:emitter?Mode::Lab:Mode::Explore);a.paused=true;
+    if(emitter){
+        a.lab.tab=Instrument::Echoes;
+        a.sim.disk=true;
+    }
     auto base=a.sim;
     std::ofstream csv;
     if(!file.empty()){
@@ -392,7 +530,7 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
         if(i%12==0)a.renderer.sensors();
         double start=now();
         double t=std::max(0,i)/double(std::max(1,n-1));
-        a.sim.time=i*.1;
+        a.sim.time=emitter?t*orbit::period(clamp(a.lab.emitter,orbit::isco(base.spin),base.outer),base.spin):i*.1;
         if(fall)a.fall.seek(t*fallLimit);
         else if(!idle){
             a.sim.view.theta=(76+12*std::cos(t*2*pi))*rad;

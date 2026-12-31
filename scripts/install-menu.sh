@@ -50,7 +50,7 @@ Terminal=false
 StartupNotify=true
 Categories=Science;Astronomy;Physics;
 Keywords=Black hole;Kerr;Schwarzschild;Relativity;Simulation;
-Actions=Fall;Lab;Window;
+Actions=Fall;Lab;Echoes;Window;
 X-Umbra-Launcher=true
 
 [Desktop Action Fall]
@@ -60,6 +60,10 @@ Exec=$arg --compare
 [Desktop Action Lab]
 Name=Open Science Lab
 Exec=$arg --lab ray
+
+[Desktop Action Echoes]
+Name=Trace an orbiting hot spot
+Exec=$arg --lab echo --paused
 
 [Desktop Action Window]
 Name=Open in a window

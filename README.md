@@ -23,7 +23,7 @@ The Fedora packages depend on the system SDL 3, FreeType, libpng and OpenGL libr
 
 - **Explore** — Drag to orbit. Scroll to change radius, or right-drag to look freely. Press **P** to tune mass, signed spin, inclination, the disc and its accretion rate. The title at lower left opens six starting configurations.
 - **Fall** — Follow a zero-angular-momentum observer in free fall from infinity, starting the replay at 12 gravitational radii. Drag the timeline or jump to the horizon. Compare the local clock and tides with a second telescope 120 gravitational radii away. Change mass at the same point in the plunge to compare physical scales.
-- **Science Lab** — Pick any pixel. Inspect its path, constants of motion, source and frequency ratio. Rotate the trajectory plot or export it as CSV. Compare stable and unstable circular orbits, then move the light source in a Kerr–Schild spacetime diagram.
+- **Science Lab** — Pick a pixel and inspect its path, constants of motion, source and frequency ratio. Rotate the trajectory plot or export it as CSV. Compare stable and unstable circular orbits, move a light source in a Kerr–Schild spacetime diagram and measure the light curve of an orbiting hot spot.
 
 | First-person fall and delayed telescope | Photon inspector |
 | --- | --- |
@@ -32,6 +32,10 @@ The Fedora packages depend on the system SDL 3, FreeType, libpng and OpenGL libr
 Press **T** in Fall to fill the screen with both cameras. At this instant the probe crosses the horizon. The receiver still sees a much earlier emission, from a radius of 6.18 GM/c². The marker follows the ray that connects the emitter and receiver.
 
 ![Two clocks at horizon crossing](screenshots/comparison.jpg)
+
+Open **Science Lab → Echoes** and choose **Find peak**. The bright arcs are different views of a single orbiting patch of gas. Drag the light curve to scrub through its orbit or select any image row to jump to its own maximum. The [worked example](docs/echoes.md) follows three paths that arrive together, with the oldest view showing the patch about twelve minutes earlier than the direct image.
+
+![Multiple images of an orbiting emitter and live bolometric light curves](screenshots/echoes.jpg)
 
 ### Controls
 
@@ -45,7 +49,7 @@ Press **T** in Fall to fill the screen with both cameras. At this instant the pr
 | P · B · V | Parameters, disc visibility, observation layer |
 | C | Overlay the analytic vacuum capture boundary in Explore or Science Lab |
 | T · L · ← → | In Fall, compare both views, match the physical clock, step through the replay |
-| F9 | Export a photon trajectory in Science Lab or both clocks and tidal data in Fall |
+| F9 | Export the photon trajectory, orbital light curve or free-fall measurements |
 | H · G · F3 | Interface, guides, performance monitor |
 | F11 · F12 | Fullscreen, save a clean PNG |
 | Shift + F12 | Save a PNG with the instruments |
@@ -101,6 +105,9 @@ ctest --test-dir build --output-on-failure
 ./bin/umbra --mode fall --proper-clock --mass 4300000
 ./bin/umbra --mass 10 --spin 0 --fall-csv stellar.csv
 ./bin/umbra --lab ray --layer order --critical --preset 3
+./bin/umbra --lab echo --paused --quality precision
+./bin/umbra --emitter 8 --echo-csv light.csv --size 3840x2160 --quality precision
+./bin/umbra --ray -0.11219359955610647 0.32767772387331107 --ray-csv secondary.csv
 ./bin/umbra --benchmark 600 --size 3840x2160 --quality native --scenario motion --profile motion.csv
 ./bin/umbra --benchmark 600 --present --fullscreen --scenario fall --profile plunge.csv
 ```
@@ -120,6 +127,7 @@ The simulation ends before the inner horizon of a rotating hole or at a finite n
 - [Infall, tidal forces and receiver timing](docs/plunge-research.md)
 - [Radiance, temperature and image order](docs/radiance-research.md)
 - [Visible spectra and photometry tests](docs/photometry.md)
+- [Orbital light curves and multiply imaged emission](docs/echoes.md)
 
 Visual and scientific references include [NASA Goddard’s disc simulation](https://science.nasa.gov/svs/black-hole-accretion-disk-visualization/), [NASA’s plunge](https://science.nasa.gov/universe/black-holes/supermassive-black-holes/new-nasa-black-hole-visualization-takes-viewers-beyond-the-brink/) and [James, von Tunzelmann, Franklin and Thorne on DNGR](https://arxiv.org/abs/1502.03808). Umbra uses its own numerical implementation and sampled filtering.
 

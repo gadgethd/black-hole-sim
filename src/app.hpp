@@ -10,7 +10,7 @@
 namespace umbra {
 enum class Mode { Explore,Fall,Lab };
 enum class Pane { None,Parameters,Settings,Presets,Playback,Help,Layers };
-enum class Instrument { Ray,Orbits,Spacetime };
+enum class Instrument { Ray,Orbits,Spacetime,Echoes };
 enum class Drag { None,Orbit,Look,Scrub,Probe };
 inline constexpr double fallHorizon=.68,fallLimit=.88;
 inline constexpr double rates[]={.1,.25,.5,1,2,4,8,16,32,64};
@@ -47,6 +47,8 @@ struct Inspector {
     int dir=1;
     double x=-.31,y=.49;
     bool fan=true,expand=false;
+    double emitter=8;
+    bool dimDisc=true;
 };
 struct Hot {
     Rect box;
@@ -106,6 +108,7 @@ struct App {
     void saveFrame(bool withHud);
     void exportRay();
     void exportFall();
+    void exportEcho();
     bool hover(Rect b)const{return !hidden&&b.has(mouse)&&drag==Drag::None;}
     void hot(Rect b,Str tip,std::function<void()> click);
     void grab(Rect b,Str tip,std::function<void(float,float)> action);
@@ -131,6 +134,7 @@ struct App {
     void rayPlot(Rect box);
     void orbitPlot(Rect box);
     void spacetimePlot(Rect box);
+    void echoPlot(Rect box);
     void parameters();
     void preferences();
     void presets();
@@ -142,6 +146,8 @@ struct App {
 };
 Scene presetScene(int n);
 void writePlungeCSV(const fs::path& file,double spin,double mass);
+void writePhotonCSV(const fs::path& file,const Scene& scene,double x,double y);
+void writeEchoCSV(const fs::path& file,const Scene& scene,const Scan& scan,const Render& detector);
 Str massLabel(double m);
 Str durationLabel(double s,int precision=2);
 Str units(double x,int digits=2);

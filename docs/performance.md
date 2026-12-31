@@ -24,6 +24,17 @@ The native desktop program also rendered to a framebuffer at the same output dim
 
 Select **Adaptive** for flight and **Precision** for stills. Precision traces a 7680 × 4320 primary grid for 4K on this card. It resolves the linear radiance before the camera response. Static views reuse the transfer map while the light source evolves. Fall uses an independent, cached OpenGL map for the telescope. When viewing both cameras side by side, the near and far sensors each cover 1920 × 2160 pixels. The CSV reports the primary sensor's dimensions.
 
+### Orbital photometry
+
+The [Echoes experiment](echoes.md) measures a full detector response for each camera geometry. The moving camera run includes GPU integration, angular binning, readback and convolution each frame. A stationary camera reuses the computed light curve during playback. The fixed-camera number excludes the initial calculation and the change to the finer grid after motion stops. Both use 512 frames in Adaptive mode at full 3840 × 2160 resolution.
+
+| Camera | Mean ms | p95 ms | p99 ms | FPS | GPU mean | Peak app MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moving | 8.22 | 9.48 | 10.03 | 121.6 | 94.4% | 774 |
+| Fixed | 4.35 | 5.04 | 5.54 | 229.8 | 87.1% | 877 |
+
+Use `--benchmark 512 --scenario echo-motion` for the moving camera or `--benchmark 512 --scenario echo` for fixed playback.
+
 ### Near-extremal plunges
 
 An additional 540-frame stress run tested the smaller integration step used during the final phase of high-spin plunges. The grid stayed at full scale in all three cases. With a spin of −0.998, the original 0.112 step had two endpoint disagreements among the 32,400 sampled rays at the local guard. The [revised step](geodesics-research.md#full-resolution-checks) eliminated both on the test GPU. It adds work only for rapidly rotating holes near the end of the descent.

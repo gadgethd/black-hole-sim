@@ -1,6 +1,7 @@
 #include "render.hpp"
 #include "geodesic.cuh"
 #include "photometry.hpp"
+#include "orbit.hpp"
 #include <algorithm>
 #include <iostream>
 #include <png.h>
@@ -181,6 +182,90 @@ void Render::traceGL(const Scan& s,Target& dst){
     setCamera(p,s);
     triangle();
 }
+void Render::prepareDetector(const Scan& s){
+    edges=subrings=edgeSide=ringSide=0;
+    // During motion use the primary sensor. When it settles, resolve
+    // narrow subrings and discontinuous disc boundaries with an
+    // independent, area-conserving quadrature on both backends.
+    if(!s.refine||s.step>.051f)return;
+    if(!mark.id)mark.load("mark.frag","screen.vert",cuda?"#define CUDA_MAP 1":"");
+    int w=(s.width+3)/4,h=(s.height+3)/4;
+    mask.size(w,h,GL_RG32F,GL_NEAREST);mask.bind();mark.use();
+    if(cuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,primary.transfer.id);
+    mark.i("transfer",4);mark.f("resolution",s.width,s.height);
+    triangle();
+    std::vector<std::array<float,2>> bits(size_t(w)*h);
+    glReadPixels(0,0,w,h,GL_RG,GL_FLOAT,bits.data());
+    ensureGL("Collecting photometer boundaries");
+    // Keep the compact ray atlas within 64 MiB. If every pixel needs
+    // subdivision and the atlas cannot fit, keep the primary measurement.
+    constexpr int budget=4194304;
+    std::vector<std::array<float,2>> pixels,fine;
+    for(int i=0;i<w*h;i++){
+        if(!bits[i][0])continue;
+        int word=int(bits[i][0]);
+        for(int j=0;j<16;j++){
+            if(!(word&(1<<j)))continue;
+            if(pixels.size()+fine.size()>=budget/4)return;
+            auto& list=(int(bits[i][1])&(1<<j))?fine:pixels;
+            list.push_back({float((i%w)*4+j%4),float((i/w)*4+j/4)});
+        }
+    }
+    if(pixels.empty()&&fine.empty())return;
+    edges=int(pixels.size());subrings=int(fine.size());
+    pixels.insert(pixels.end(),fine.begin(),fine.end());
+    // Prioritize pixels adjacent to the faint high-order images. Maintain
+    // at least two samples per axis in both groups, without double counts.
+    int upper=clamp(int(std::ceil(6500./s.height)),2,8);
+    edgeSide=std::min(upper,int(std::sqrt(budget/(edges+subrings))));
+    ringSide=std::min(32,int(std::sqrt((budget-edges*sq(edgeSide))/std::max(subrings,1))));
+    int rows=(edges+subrings+2047)/2048;
+    pixels.resize(size_t(rows)*2048);
+    parents.size(2048,rows,GL_RG32F,GL_NEAREST);tex(6,parents.id);
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,2048,rows,GL_RG,GL_FLOAT,pixels.data());
+    if(!subray.id)subray.load("subray.frag");
+    int count=extraRays();
+    bundles.size(2048,(count+2047)/2048,GL_RGBA32F,GL_NEAREST);
+    bundles.bind();subray.use();setCamera(subray,s);
+    subray.i("parents",6);subray.i("count",count);
+    glUniform3i(subray.loc("grid"),edges,edgeSide,ringSide);
+    triangle();
+    ensureGL("Resolving photometer subrays");
+}
+void Render::photometer(const Scene& scene,const Scan& s){
+    // A change in time or camera azimuth just slides the cursor through
+    // this response. Reuse all the image orders for the rest of the orbit.
+    if(measuredRadius==scene.emitter&&measured.same(s))return;
+    if(!measured.same(s))prepareDetector(s);
+    if(!collect.id)
+        collect.load("collect.frag","collect.vert",cuda?"#define CUDA_MAP 1":"");
+    histogram.size(echo::bins,echo::orders,GL_RGBA32F,GL_NEAREST);
+    histogram.bind();
+    glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);
+    collect.use();
+    if(cuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,primary.transfer.id);
+    collect.i("transfer",4);
+    tex(6,parents.id);tex(7,mask.id);tex(8,bundles.id);
+    collect.i("parents",6);collect.i("mask",7);collect.i("bundles",8);
+    collect.f("resolution",s.width,s.height);
+    collect.f("lens",s.aspect,s.view.axes().tanHalf,s.shiftX,s.shiftY);
+    collect.f("source",scene.emitter,orbit::omega(scene.emitter,s.spin),echo::sigma,echo::cutoff);
+    collect.f("bins",echo::bins);
+    glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);
+    collect.i("detectorPass",extraRays()?-1:0);
+    glDrawArrays(GL_POINTS,0,2*s.width*s.height);
+    if(extraRays()){
+        collect.i("detectorPass",1);
+        glUniform3i(collect.loc("grid"),edges,edgeSide,ringSide);
+        glDrawArrays(GL_POINTS,0,2*extraRays());
+    }
+    glDisable(GL_BLEND);
+    std::vector<RayValue> sums(echo::bins*echo::orders);
+    glReadPixels(0,0,echo::bins,echo::orders,GL_RGBA,GL_FLOAT,sums.data());
+    ensureGL("Measuring the light curve");
+    curve.build(sums);
+    measured=s;measuredRadius=scene.emitter;
+}
 const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool telescope,int combinedWidth){
     auto& path=telescope?remote:primary;
     bool useCuda=cuda&&!telescope;
@@ -204,6 +289,7 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         }
         path.previous=s;path.valid=true;
     }
+    if(!telescope&&scene.emitter>0.)photometer(scene,s);
     if(!telescope)shadeMeter.start();
     updateTable(scene);
     const bool multi=W>w||H>h;
@@ -222,7 +308,10 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         p.f("tNow",scene.time-208.*pairs);
         p.f("epochOffset",std::remainder(.763932*pairs,1.));
         p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
-        p.f("skyGain",scene.sky);p.f("diskGain",2.55*scene.edd/.07);
+        p.f("skyGain",scene.sky*std::sqrt(scene.background));p.f("diskGain",2.55*scene.edd/.07);
+        p.f("emitter",scene.emitter,scene.emitter>0.?orbit::omega(scene.emitter,s.spin):0.,
+            scene.emitterPhase,echo::sigma);
+        p.f("backdrop",scene.background,echo::cutoff);
         // Auto-range the spectral instrument for the tremendous range of
         // mass scales. Mass-specific surface temperatures remain in kelvin.
         double reference=disk::temperature(table.peak,scene.mass,.07,scene.spin);

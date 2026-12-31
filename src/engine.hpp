@@ -48,6 +48,8 @@ struct Scene {
     View view;
     double spin=.56, mass=4.3e6, edd=.07, outer=26.5, turbulence=1.16;
     double time=0, exposure=0, sky=.85, optics=.40;
+    // Positive only in the orbital light-curve experiment.
+    double emitter=0, emitterPhase=0, background=1;
     bool disk=true;
     Layer layer=Layer::Thermal;
 };
