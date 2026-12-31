@@ -24,6 +24,18 @@ The native desktop program also rendered to a framebuffer at the same output dim
 
 Select **Adaptive** for flight and **Precision** for stills. Precision traces a 7680 × 4320 primary grid for 4K on this card. It resolves the linear radiance before the camera response. Static views reuse the transfer map while the light source evolves. Fall uses an independent, cached OpenGL map for the telescope. When viewing both cameras side by side, the near and far sensors each cover 1920 × 2160 pixels. The CSV reports the primary sensor's dimensions.
 
+### Near-extremal plunges
+
+An additional 540-frame stress run tested the smaller integration step used during the final phase of high-spin plunges. The grid stayed at full scale in all three cases. With a spin of −0.998, the original 0.112 step had two endpoint disagreements among the 32,400 sampled rays at the local guard. The [revised step](geodesics-research.md#full-resolution-checks) eliminated both on the test GPU. It adds work only for rapidly rotating holes near the end of the descent.
+
+| Adaptive at 3840 × 2160, offscreen | Mean ms | p95 ms | p99 ms | FPS | Peak app MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| +0.998, inset | 8.23 | 12.56 | 13.23 | 121.5 | 786 |
+| −0.998, inset | 10.90 | 15.12 | 15.83 | 91.7 | 786 |
+| −0.998, side by side | 10.46 | 13.01 | 13.97 | 95.6 | 712 |
+
+Append `--spin -0.998` to the plunge benchmark below, set the count to 540 and add `--compare` for the side-by-side version.
+
 ## Method
 
 Each run discards 36 warmup frames. The motion path changes radius, inclination and azimuth. The plunge sweeps through the local stop. The stationary case holds the camera still while advancing emission time. End-to-end timings include drawing the instruments, both cameras where applicable, and a GPU synchronization per frame. They exclude initialization, events, the periodic hardware sensor poll and file output. With presentation enabled, five initial buffer swaps let the compositor establish pixel density. Fractional differences from the refresh period can occur over a finite run.

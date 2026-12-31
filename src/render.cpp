@@ -151,6 +151,14 @@ Scan Render::prepare(const Scene& s,int w,int h,float scale,Quality quality,floa
         W*=2;H*=2;
     }
     float step=fine?.05f:quality==Quality::Native?.09f:.112f;
+    if(s.view.rain&&!fine){
+        // The narrow photon region of a rapidly rotating hole is most
+        // demanding late in a plunge. Tighten the step continuously as
+        // the camera approaches it, leaving distant views unchanged.
+        double spin=clamp((std::abs(s.spin)-.90)/.09,0.,1.);
+        double nearHole=clamp(3.-s.view.r,0.,1.);
+        step=std::min(step,float(.112-.046*spin*nearHole));
+    }
     int refineCount=fine?(cuda?4:quality==Quality::Precision?2:1):
         (quality==Quality::Adaptive&&scale>.99f?1:0);
     return {s.view,s.spin,disk::isco(s.spin),s.disk?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy,refineCount};

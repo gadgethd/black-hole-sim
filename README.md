@@ -93,6 +93,7 @@ Press **V** to cycle through the thermal, frequency shift, temperature, image or
 ```sh
 ctest --test-dir build --output-on-failure
 ./bin/umbra --validate --test-controls
+./bin/umbra --validate-4k
 ./bin/umbra --capture shadow.png --clean --size 3840x2160 --spin 0 --no-disc
 ./bin/umbra --capture visible.png --layer visible --clean --quality precision --size 3840x2160
 ./bin/umbra --capture horizon.png --mode fall --progress 0.68 --size 3840x2160
@@ -104,7 +105,7 @@ ctest --test-dir build --output-on-failure
 ./bin/umbra --benchmark 600 --present --fullscreen --scenario fall --profile plunge.csv
 ```
 
-The numerical suite checks the critical curve, weak and strong bending, a second Hamiltonian integration, Page–Thorne luminosity, independent tidal-tensor invariants and the delayed telescope. `--validate` compares the running GPU program to fine-step double-precision solutions, including interior views. CLI captures and benchmarks render into an offscreen framebuffer by default. `--present` includes display presentation. Use `--help` for all flags.
+The numerical suite checks the critical curve, weak and strong bending, a second Hamiltonian integration, Page–Thorne luminosity, independent tidal-tensor invariants and the delayed telescope. `--validate` compares the running GPU program to fine-step double-precision solutions, including interior views. For a slower check, `--validate-4k` reads back twelve 3840 × 2160 transfer maps per enabled backend. It compares two complete shadows to the analytic solution, checks every ray for finite output and compares 388,800 primary rays to fine-step double precision. See the [full-grid results](docs/geodesics-research.md#full-resolution-checks). CLI captures and benchmarks render into an offscreen framebuffer by default. `--present` includes display presentation. Use `--help` for all flags.
 
 ## Reading the image
 

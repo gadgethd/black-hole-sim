@@ -220,6 +220,25 @@ Position error for the last row is the sky unit-vector chord or the Euclidean no
 
 A separate offscreen check on Fedora exercised the fragment path in an NVIDIA OpenGL 4.1 context and under Mesa llvmpipe. The six 3840×2160 cases included a polar observer, a nearly extremal spin, the Schwarzschild horizon, and a deep Kerr plunge. All pixels were finite. Sampling every twelfth pixel in each axis yielded 57,600 class comparisons per scene against the CPU implementation with no disagreements. This checks the Linux implementations only.
 
+### Full-resolution checks
+
+Run `./bin/umbra --validate-4k` on a machine with a hardware OpenGL 4.1 context. The CUDA build runs both backends on a compatible NVIDIA card. `--portable` restricts the test to OpenGL. This check uses the moving Adaptive camera's primary rays before edge refinement. Each of 12 scenes produces a $3840\times2160$ transfer map. The map is read back to host memory and released after that scene. Readback is exclusive to validation and capture operations.
+
+1. Cases 0 and 1 place an inward-facing Schwarzschild ZAMO at 40 and 6 gravitational radii with vertical fields of 37.5° and 109°. All pixels are compared to the analytic sky-versus-capture boundary. The projected radius in pixels is $H\tan\vartheta/[2\tan(\mathrm{FOV}/2)]$ for image height $H$.
+2. Cases 2 to 5 cover an almost edge-on disc, a nearly polar observer, a retrograde disc and the bare shadow of a rotating hole.
+3. The last six cases are horizon crossings and local limits for spin $0$, $+0.998$ and $-0.998$. For rapidly rotating holes the interactive plunge's angular step decreases smoothly as the camera moves from $r=3$ to $r=2$. The maximum reduction is from 0.112 to 0.066, reached at $|a|\geq0.99$. The reduction starts at $|a|=0.90$. Settled and Precision views already use 0.05.
+
+All 99,532,800 primary rays per backend are tested for nonfinite output and exhausted integration budgets. A 16-pixel lattice with a different offset in each scene selects 32,400 rays for comparison to the same equations in double precision at step 0.009 and a 5,000-step cap. The independent Hamiltonian and analytic tests above check the equations separately.
+
+For an illuminated ray the reported residual is the maximum of fractional frequency error and source errors. The sky error is a unit-vector chord. Disc errors are relative radius, wrapped azimuth in radians, absolute image-order error and absolute travel-time error divided by $1+|t|$. The p99 column below gives the largest scene-level 99th percentile across all 12 views. It includes illuminated rays with matching endpoint types. Captured rays have no illuminant to compare.
+
+| RTX 4060 Ti, driver 620.85.02 | Shadow disagreements / 16,588,800 | Nonfinite | Exhausted | Wrong endpoint / 388,800 | Largest p99 | Residual above 0.01 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CUDA | 0 | 0 | 0 | 0 | 0.000143 | 5 |
+| OpenGL | 0 | 0 | 0 | 0 | 0.000146 | 8 |
+
+A matching class only establishes capture, disc or sky. Finite steps, float roundoff and the instability of nearly spherical rays limit how closely two implementations can agree on individual source positions. The test prints the per-scene counts, including outliers, so unexpected differences remain visible.
+
 ## Transfer map contract
 
 The host computes `gr::camera<float>` once per view and passes the same coefficients into CUDA or the uniforms documented at the top of [geodesic.frag](../shaders/geodesic.frag). The portable pass draws an unblended full-screen triangle into `GL_RGBA32F` with viewport origin $(0,0)$. Both paths sample pixel centers with $+y$ pointing up. Azimuthal symmetry lets the host set the tracing azimuth to zero, then apply the real camera azimuth during shading.

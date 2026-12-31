@@ -13,7 +13,7 @@ namespace umbra {
 namespace {
 struct Options {
     bool windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,critical=false,compare=false,proper=false,stats=false,paused=false;
-    bool validate=false,test=false,list=false,present=false,noVsync=false,scenarioSet=false;
+    bool validate=false,fullGrid=false,test=false,list=false,present=false,noVsync=false,scenarioSet=false;
     int w=0,h=0,frames=0,benchmark=0,display=-1,preset=0;
     Mode mode=Mode::Explore;
     Quality quality=Quality::Adaptive;
@@ -35,7 +35,7 @@ void usage(){
         [--time M] [--outer M] [--no-disc] [--sky GAIN] [--ev STOPS]
         [--layer thermal|shift|temperature|order|delay|visible] [--critical] [--stats] [--paused]
         [--capture IMAGE.png] [--clean] [--frames N] [--list-displays]
-        [--validate] [--test-controls] [--gallery DIRECTORY] [--fall-csv FILE]
+        [--validate] [--validate-4k] [--test-controls] [--gallery DIRECTORY] [--fall-csv FILE]
         [--benchmark N] [--scenario motion|stationary|fall] [--profile FILE.csv]
         [--present]
 
@@ -84,6 +84,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--present")o.present=true;
         else if(arg=="--no-vsync")o.noVsync=true;
         else if(arg=="--validate")o.validate=true;
+        else if(arg=="--validate-4k"){o.validate=true;o.fullGrid=true;}
         else if(arg=="--test-controls")o.test=true;
         else if(arg=="--list-displays")o.list=true;
         else if(arg=="--quality")o.quality=Quality(index({"adaptive","native","precision"}));
@@ -299,6 +300,7 @@ int run(int argc,char** argv){
         SDL_PumpEvents();size();
     }
     if(o.validate)validate(app);
+    if(o.fullGrid)validate4K(app);
     if(o.test)verifyControls(app);
     apply(app,o);
     if(o.benchmark)benchmark(app,o.benchmark,o.scenario,!hidden,o.profile);

@@ -357,15 +357,26 @@ void App::help(){
 }
 void App::diagnostics(){
     float y=(sim.layer==Layer::Thermal?96.f:200.f)+(mode==Mode::Fall?106.f:manual?48.f:0.f);
-    Rect b{29,y,296,288};
+    Rect b{29,y,296,334};
     panel(b,14);
     auto& card=renderer.hw;
     float x=b.x+17,w=b.w-34;
     section(x,y+23,renderer.cuda?"CUDA  /  OpenGL":"OpenGL");
     tool({b.r()-38,y+8,29,29},Icon::Close,"Close  ·  F3",[this]{perf=false;},false,false,16);
-    Str name=card.name;
-    if(name.size()>34)name=name.substr(0,31)+"...";
-    ui.text(name,x,y+49,13.5,white,Medium);
+    auto deviceText=[&](Str text,float top,float size,Color color){
+        if(ui.width(text,size,Medium)>w){
+            while(!text.empty()&&ui.width(text+"…",size,Medium)>w){
+                size_t offset=text.size()-1;
+                while(offset&&(static_cast<unsigned char>(text[offset])&0xc0)==0x80)--offset;
+                text.resize(offset);
+            }
+            text+="…";
+        }
+        ui.text(text,x,top,size,color,Medium);
+    };
+    deviceText(card.name,y+49,13.5,white);
+    deviceText("Driver  "+card.driver,y+69,12,muted);
+    y+=20;
     ui.text(read.fps?fmt("%.1f",read.fps):"—",x,y+87,26,white,Medium);
     ui.text("FPS",x+81,y+90,11,muted,Bold,Left,1.2);
     float prevX=0,prevY=0;int i=0;
@@ -379,7 +390,8 @@ void App::diagnostics(){
     setting(x,y+177,w,"Integration",renderer.stats.traced?(read.ray?fmt("%.2f ms",read.ray):"—"):"Cached",aqua);
     setting(x,y+203,w,"Lighting",read.light?fmt("%.2f ms",read.light):"—");
     setting(x,y+229,w,"GPU load",card.gpu<0?"Unavailable":fmt("%d %%   %d °C",card.gpu,card.temp));
-    setting(x,y+255,w,"VRAM total used",card.vram?fmt("%d / %d MiB",card.used,card.vram):"Unavailable");
+    setting(x,y+255,w,"App VRAM",card.appUsed?fmt("%d MiB",card.appUsed):"Unavailable",aqua);
+    setting(x,y+281,w,"Device VRAM",card.vram?fmt("%d / %d MiB",card.used,card.vram):"Unavailable");
 }
 void App::compose(){
     if(critical&&mode!=Mode::Fall)criticalCurve();

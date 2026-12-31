@@ -14,21 +14,42 @@ void require(bool value,const Str& reason){
 }
 struct Errors {
     int n=0,wrong=0,exhausted=0,nonfinite=0,large=0,hits[3]{};
-    double sum=0,worst=0;
+    int boundaryMiss=0;
+    double sum=0,worst=0,maxBoundaryPixels=0;
+    std::vector<double> residuals;
 };
-void compare(const std::vector<RayValue>& data,const Scan& s,Errors& e){
+void compare(const std::vector<RayValue>& data,const Scan& s,Errors& e,int gridCase=-1){
     auto view=s.view;
     auto cam=gr::camera(view.r,s.spin,view.theta,0.,view.rain);
     auto f=view.axes();
+    const bool full=gridCase>=0;
+    // Closed-form shadow for an inward-facing, static Schwarzschild
+    // camera outside the photon sphere. Project through its actual lens.
+    double radius=0;
+    if(full&&gridCase<2){
+        double sin2=27.*(1.-2./view.r)/sq(view.r);
+        radius=.5*s.height*std::sqrt(sin2/(1.-sin2))/f.tanHalf;
+    }
     for(int j=0;j<s.height;j++)for(int i=0;i<s.width;i++){
         auto& v=data[j*s.width+i];
         if(!(std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z)&&std::isfinite(v.w)))++e.nonfinite;
         int kind=v.w>0?1:v.w<0?2:v.x<0?3:0;
         if(kind==3)++e.exhausted;
-        if((i%4)!=j%4)continue;
+        if(radius>0){
+            double gap=std::hypot(i+.5-s.width*.5,j+.5-s.height*.5)-radius;
+            if(kind!=(gap<0?0:2)){
+                ++e.boundaryMiss;
+                e.maxBoundaryPixels=std::max(e.maxBoundaryPixels,std::abs(gap));
+            }
+        }
+        // Change the offset of the sampling lattice for each view. All
+        // pixels are checked above for invalid and exhausted solutions.
+        if(full){
+            if(i%16!=(gridCase*3+1)%16||j%16!=(gridCase*5+3)%16)continue;
+        }else if((i%4)!=j%4)continue;
         ++e.n;
         auto d=f.sight(((2.*i+1)/s.width-1)*s.aspect+s.shiftX,(2.*j+1)/s.height-1+s.shiftY);
-        auto h=gr::trace(cam,{d.x,d.y,d.z},s.inner,s.outer,.018,2304);
+        auto h=gr::trace(cam,{d.x,d.y,d.z},s.inner,s.outer,full?.009:.018,full?5000:2304);
         if(kind!=h.kind||kind==3){++e.wrong;continue;}
         ++e.hits[kind];
         double error=0;
@@ -39,9 +60,28 @@ void compare(const std::vector<RayValue>& data,const Scan& s,Errors& e){
             error=std::max({angle,std::abs(v.x-h.r)/h.r,std::abs(v.z-h.dt)/(1+std::abs(h.dt)),std::abs(order-h.order)});
         }
         if(kind)error=std::max(error,std::abs(std::abs(v.w)/h.g-1.));
+        if(full&&kind)e.residuals.push_back(error);
         if(error>.01)++e.large;
         e.worst=std::max(e.worst,error);e.sum+=error;
     }
+}
+Scene validationScene(int index){
+    Scene s;
+    if(index<2){
+        s.disk=false;s.spin=0;s.view.roll=0;
+        s.view.r=index?6.:40.;s.view.fov=(index?109.:37.5)*rad;
+    }
+    if(index==2){s.spin=0;s.view.theta=89.999*rad;}
+    if(index==3){s.spin=.998;s.view.theta=.002;s.view.r=19;}
+    if(index==4){s.spin=-.998;s.view.theta=1.3;s.view.r=22;}
+    if(index==5){s.spin=.998;s.disk=false;s.view.r=10;s.view.fov=90*rad;}
+    if(index>=6){
+        s.spin=index<8?0.:index<10?.998:-.998;
+        Flight flight(s.spin);
+        flight.seek(index%2?fallLimit:fallHorizon);
+        s.view=flight.camera();
+    }
+    return s;
 }
 // Validate the light before exposure, scatter, tone mapping or the UI.
 // Image-order colors let a CPU quadrature test both subpixel sampling and
@@ -180,6 +220,38 @@ void validate(App& app){
     }
     require(bright>50&&dark>50,"Final framebuffer lacks light or shadow");
     std::cout<<"Framebuffer validation passed, "<<bright<<" bright and "<<dark<<" dark pixels.\n";
+}
+void validate4K(App& a){
+    constexpr int width=3840,height=2160,cases=12;
+    auto& render=a.renderer;
+    for(bool cuda:{false,true}){
+        if(cuda&&!render.cuda)continue;
+        const char* backend=cuda?"CUDA":"GL 4.1";
+        int total=0,wrong=0,large=0;
+        for(int i=0;i<cases;i++){
+            auto scene=validationScene(i);
+            auto scan=render.prepare(scene,width,height,1,Quality::Adaptive);
+            scan.refine=0; // Inspect the actual primary rays before averaging.
+            Errors e;
+            compare(render.readback(scan,cuda),scan,e,i);
+            std::sort(e.residuals.begin(),e.residuals.end());
+            double p99=e.residuals.empty()?0:e.residuals[e.residuals.size()*99/100];
+            std::cout<<backend<<" 4K case "<<i<<", step "<<scan.step
+                     <<", reference "<<e.n<<", class mismatches "<<e.wrong
+                     <<", nonfinite "<<e.nonfinite<<", exhausted "<<e.exhausted
+                     <<", p99 residual "<<p99<<", above 0.01 "<<e.large;
+            if(i<2)std::cout<<", shadow disagreements "<<e.boundaryMiss
+                            <<", furthest "<<e.maxBoundaryPixels<<" px";
+            std::cout<<std::endl;
+            require(e.n==32400&&!e.nonfinite&&e.exhausted<10,"4K primary ray map");
+            require(e.maxBoundaryPixels<.05,"4K Schwarzschild shadow width");
+            require(e.wrong<10&&p99<.002&&e.large<65,"4K reference residuals");
+            total+=e.n;wrong+=e.wrong;large+=e.large;
+        }
+        std::cout<<backend<<" 4K validation passed, "<<cases*width*height<<" pixels, "
+                 <<total<<" reference samples, "<<wrong<<" mismatches, "
+                 <<large<<" residuals above 0.01\n";
+    }
 }
 void verifyControls(App& a){
     auto step=[&]{a.update(.001,true);a.draw();};
