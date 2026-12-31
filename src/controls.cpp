@@ -179,7 +179,7 @@ void App::parameters(){
             [this](double u){sim.view.fov=(6+119*u)*rad;lastMove=total;},"Vertical field of view");
     }else{
         switcher({x,y+267,w,35},"Widen lens during descent",fall.autoLens,[this]{
-            if(fall.autoLens)fall.look.fov=fall.camera().fov;
+            if(fall.autoLens)fall.look.fov=fallCamera().fov;
             fall.autoLens=!fall.autoLens;lastMove=total;
         });
         slider({x,y+317,w,43},"Field of view",fmt("%.1f°",shown.view.fov/rad),(shown.view.fov/rad-34)/211.,
@@ -246,26 +246,32 @@ void App::presets(){
     }
 }
 void App::playback(){
-    int n=mode==Mode::Fall?6:10;
+    int n=mode==Mode::Fall?7:10;
     float w=243,h=n*31+90;
-    Rect b{mode==Mode::Fall?W-278:W*.5f-w*.5f,H-h-(mode==Mode::Fall?137:96),w,h};
+    Rect b{mode==Mode::Fall?W-278:W*.5f-w*.5f,H-h-(mode==Mode::Fall?163:96),w,h};
     panel(b);
     section(b.x+18,b.y+25,mode==Mode::Fall?"Replay speed":"Simulation rate");
     for(int i=0;i<n;i++){
         Rect item{b.x+9,b.y+46+i*31.f,w-18,30};
-        bool active=i==(mode==Mode::Fall?speed:rate);
+        bool active=i==(mode==Mode::Fall?(proper?6:speed):rate);
         if(hover(item)||active)ui.box(item,8,active?aqua.fade(.08):soft);
-        Str name=mode==Mode::Fall?units(speeds[i])+"×":units(rates[i])+" M/s";
+        Str name=mode==Mode::Fall?(i==6?"Proper clock  ·  L":units(speeds[i])+"×"):units(rates[i])+" M/s";
         ui.text(name,item.x+11,item.cy(),13.5,active?aqua:white,Mono);
         if(active)ui.icon(Icon::Check,{item.r()-17,item.cy()},15,aqua,2.2);
-        hot(item,"",[this,i]{if(mode==Mode::Fall)speed=i;else rate=i;pane=Pane::None;});
+        hot(item,mode==Mode::Fall&&i==6?"Real duration. A stellar plunge can finish within one frame.  ·  L":"",
+            [this,i]{
+                if(mode==Mode::Fall){proper=i==6;if(!proper)speed=i;}
+                else rate=i;
+                pane=Pane::None;
+            });
     }
-    ui.text(mode==Mode::Fall?"Stretches the horizon crossing":("1 M = "+durationLabel(orbit::massSeconds(sim.mass))),
+    ui.text(mode==Mode::Fall?("Local fall   "+durationLabel(fall.plunge.duration()*orbit::massSeconds(sim.mass))):("1 M = "+durationLabel(orbit::massSeconds(sim.mass))),
         b.x+19,b.b()-20,12.4f,secondary);
 }
 void App::layers(){
     Rect b{W-294,H-386,264,283};
     if(mode==Mode::Lab)b.x=W-railWidth()-307;
+    if(dualView())b.y=166;
     panel(b);
     section(b.x+19,b.y+26,"Observation layer");
     constexpr int sequence[]={0,5,1,2,3,4};
@@ -331,9 +337,9 @@ void App::help(){
     row(6,"Play or pause / rate","Space   /   − +");
     row(7,"Parameters / recenter","P   /   R");
     row(8,"Disc / layer / auto orbit","B   /   V   /   O");
-    row(9,"Interface / guides","H   /   G");
+    row(9,"Interface / guides / critical curve","H   /   G   /   C");
     row(10,"Performance / fullscreen","F3   /   F11");
-    row(11,"Save frame / include HUD","F12   /   Shift + F12");
+    row(11,"Frame / with HUD / CSV","F12   /   Shift + F12   /   F9");
     row(12,"Close panel / exit","Esc");
     ui.line(x+347,y+59,x+347,b.b()-39,1,line);
     x+=380;
@@ -346,7 +352,7 @@ void App::help(){
     };
     paragraph(0,"Natural units",{"Distance M is GM/c². Time M is GM/c³.","Changing mass scales lengths and clocks.","The same view in M preserves the shadow."});
     paragraph(1,"Light and color",{"Rays end on the thin disc, the sky or in shadow.","Brightness includes the fourth power of g.","V cycles layers, including 360–830 nm light."});
-    paragraph(2,"Fall",{"Drag to look around. The replay slows near","the horizon. The distant telescope receives","only light emitted before crossing."});
+    paragraph(2,"Fall",{"Press T to compare clocks or L for real time.","The telescope can receive only light emitted","before the plunge crosses the horizon."});
     paragraph(3,"Science Lab",{"Pick a ray in the main view. Drag the path plot","to change the projection. Use the other tabs","for circular orbits and causal structure."});
 }
 void App::diagnostics(){
@@ -376,6 +382,7 @@ void App::diagnostics(){
     setting(x,y+255,w,"VRAM total used",card.vram?fmt("%d / %d MiB",card.used,card.vram):"Unavailable");
 }
 void App::compose(){
+    if(critical&&mode!=Mode::Fall)criticalCurve();
     if(grid){
         for(int n=1;n<=2;n++){
             ui.line(0,H*n/3,W,H*n/3,.8f,white.fade(.22));

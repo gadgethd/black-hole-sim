@@ -50,7 +50,8 @@ struct Render {
     void updateTable(const Scene& scene);
     Scan prepare(const Scene& scene,int width,int height,float scale,Quality quality,
                  float dx=0,float dy=0) const;
-    const Target& render(const Scene& scene,const Scan& scan,int w,int h,bool telescope=false);
+    const Target& render(const Scene& scene,const Scan& scan,int w,int h,bool telescope=false,
+                         int combinedWidth=0);
     void traceGL(const Scan& scan,Target& target);
     void measure(bool sync);
     std::vector<RayValue> readback(const Scan& scan,bool gpu);

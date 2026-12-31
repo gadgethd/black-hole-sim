@@ -163,6 +163,21 @@ Then $q_1=q+hv+h^2(f_0+2f_m)/6$ and $v_1=v+h(f_0+4f_m+f_1)/6$. Simpson quadratur
 
 The nominal input step is an angular scale. Outside the horizon, the Mino step divides this scale by the square root of the larger of $J^2+2a^2E^2+E^2/2$ and $1.3 K u+2a^2|Q|u^2$. Rays from the plunging camera use $6K u$ in place of $1.3K u$ in the exterior to account for the radial force derivative. The interior uses a separate positive scale to control the fractional change in inverse radius. These are numerical heuristics. Reducing the angular step and raising the ray budget are both important near the critical curve.
 
+## Analytic reference on the camera sky
+
+Press **C** in Explore or Science Lab to overlay the vacuum capture boundary. This is an independent [double-precision construction](../src/critical.hpp) for the local ZAMO. Its inputs are the camera pose and the metric. Hiding it leaves every ray and every image order unchanged. Toggle the disc with **B** to see where an opaque foreground image eclipses part of the boundary.
+
+Write $p$ for an unstable spherical photon radius, $\xi=L/E$ and $\kappa=K/E^2$. Imposing a double root of $R$ at $p$ gives the spherical-orbit relations used in [Kerr lensing](https://arxiv.org/abs/1910.12873),
+
+$$
+\kappa = \frac{4p^2\Delta(p)}{(p-1)^2},\qquad
+a\xi=p^2+a^2-\frac{2p\Delta(p)}{p-1}.
+$$
+
+For each angle $\chi$ around the sky set $\xi=s(as+\sqrt{\kappa}\cos\chi)$. Bracket the radius between the two equatorial light rings and solve the second relation for $p$ by bisection. This avoids a division by spin or by the sine of the polar angle. The factorization $R/E^2=(r-p)^2[(r+p)^2-\kappa/p]$ supplies the smoothly signed radial component at observers both inside and outside the photon region. For Schwarzschild, $p=3$, $\kappa=27$ and the local critical angle satisfies $\sin\vartheta=\sqrt{27(1-2/r)}/r$.
+
+[The curve tests](../tests/critical.cpp) perturb the predicted direction by $10^{-5}$ radians on either side of the curve. They check that the numerical solver finds one captured ray and one escaping ray for each of 5,040 pairs, spanning seven spins, five polar angles and six camera radii.
+
 ## Frequency and radiance
 
 The source is a geometrically thin, opaque equatorial surface rotating in the positive azimuthal direction. Negative spin therefore places the disc in retrograde motion relative to the hole. The first emitting intersection ends a ray. Setting the outer radius to zero removes the surface. A ray launched exactly in the plane has no initial self-intersection. A ray that stays precisely in that plane is a grazing, zero-measure case.

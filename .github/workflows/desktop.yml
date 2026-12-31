@@ -19,7 +19,7 @@ jobs:
             host: windows-2025
             triplet: x64-windows-static
           - name: macOS-arm64
-            host: macos-15
+            host: macos-26
             triplet: arm64-osx
           - name: macOS-x64
             host: macos-15-intel

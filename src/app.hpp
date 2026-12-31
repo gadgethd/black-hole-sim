@@ -29,6 +29,8 @@ struct Flight {
         seek(0);
     }
     void seek(double p);
+    double tail() const;
+    void advanceProper(double durationM);
     View camera() const;
 };
 struct Readout {
@@ -64,7 +66,7 @@ struct App {
     Mode mode=Mode::Explore;
     Pane pane=Pane::None;
     Quality quality=Quality::Adaptive;
-    bool running=true,paused=false,hud=true,autoOrbit=false,manual=false,grid=false,perf=false;
+    bool running=true,paused=false,hud=true,autoOrbit=false,manual=false,grid=false,perf=false,critical=false,compare=false,proper=false;
     bool vsync=true,follow=true,full=false,save=false,saveUi=false,hidden=false;
     int rate=5,speed=3;
     int width=0,height=0,mouseButton=0;
@@ -103,6 +105,7 @@ struct App {
     Str clockLabel()const;
     void saveFrame(bool withHud);
     void exportRay();
+    void exportFall();
     bool hover(Rect b)const{return !hidden&&b.has(mouse)&&drag==Drag::None;}
     void hot(Rect b,Str tip,std::function<void()> click);
     void grab(Rect b,Str tip,std::function<void(float,float)> action);
@@ -119,7 +122,12 @@ struct App {
     void header();
     void explore();
     void falling();
+    View fallCamera() const;
+    bool dualView() const {return mode==Mode::Fall&&compare;}
+    int localWidth() const {return dualView()?width/2:width;}
+    double telescopeZoom() const {return dualView()?std::max(1.,2.64*height/width):1.;}
     void laboratory();
+    void criticalCurve();
     void rayPlot(Rect box);
     void orbitPlot(Rect box);
     void spacetimePlot(Rect box);
@@ -132,6 +140,8 @@ struct App {
     void diagnostics();
     void legend();
 };
+Scene presetScene(int n);
+void writePlungeCSV(const fs::path& file,double spin,double mass);
 Str massLabel(double m);
 Str durationLabel(double s,int precision=2);
 Str units(double x,int digits=2);

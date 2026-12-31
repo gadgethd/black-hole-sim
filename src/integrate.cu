@@ -142,6 +142,10 @@ Integrator::Integrator():p(nullptr) {
     CU(cudaGLGetDevices(&count,&device,1,cudaGLDeviceListCurrentFrame));
     if(!count)throw std::runtime_error("No CUDA device shares the OpenGL display. Use the NVIDIA driver.");
     CU(cudaSetDevice(device));
+    // Detect a binary built for a newer compute capability before the
+    // first frame so an older GPU can use the portable backend.
+    cudaFuncAttributes kernel{};
+    CU(cudaFuncGetAttributes(&kernel,integrate));
     cudaDeviceProp prop;
     CU(cudaGetDeviceProperties(&prop,device));
     card.name=prop.name;card.major=prop.major;card.minor=prop.minor;
@@ -210,7 +214,7 @@ void Integrator::trace(const Scan& scan){
     CU(cudaGraphicsResourceGetMappedPointer(reinterpret_cast<void**>(&pixels),&bytes,p->resource));
     milliseconds(true);
     CU(cudaEventRecord(p->start));
-    dim3 block(16,8);
+    dim3 block=scan.view.rain?dim3(8,16):dim3(16,8);
     dim3 grid((scan.width+block.x-1)/block.x,(scan.height+block.y-1)/block.y);
     integrate<<<grid,block>>>(pixels,cam,proj,float(scan.inner),float(scan.outer),scan.step,scan.limit);
     CU(cudaGetLastError());

@@ -3,6 +3,7 @@
 #include <SDL3/SDL_main.h>
 #include <png.h>
 #include <chrono>
+#include <charconv>
 #include <iostream>
 #include <cstdlib>
 #include <array>
@@ -11,8 +12,8 @@
 namespace umbra {
 namespace {
 struct Options {
-    bool windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,stats=false,paused=false;
-    bool validate=false,test=false,list=false,present=false,noVsync=false;
+    bool windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,critical=false,compare=false,proper=false,stats=false,paused=false;
+    bool validate=false,test=false,list=false,present=false,noVsync=false,scenarioSet=false;
     int w=0,h=0,frames=0,benchmark=0,display=-1,preset=0;
     Mode mode=Mode::Explore;
     Quality quality=Quality::Adaptive;
@@ -20,7 +21,7 @@ struct Options {
     Pane pane=Pane::None;
     Layer layer=Layer::Thermal;
     double progress=0,mass=-1,spin=-2,cameraR=-1,theta=-1,phi=0,fov=0,roll=360,yaw=0,time=0,outer=0,sky=-1,exposure=0;
-    fs::path capture,profile,gallery;
+    fs::path capture,profile,gallery,track;
     Str scenario="motion";
 };
 void usage(){
@@ -28,13 +29,13 @@ void usage(){
 
   umbra [--windowed | --fullscreen] [--display N] [--size 1600x900]
         [--portable] [--no-vsync] [--quality adaptive|native|precision]
-        [--mode explore|fall|lab] [--progress 0..1] [--lab ray|orbit|time]
+        [--mode explore|fall|lab] [--progress 0..1] [--compare] [--proper-clock] [--lab ray|orbit|time]
         [--preset 0..5] [--mass SOLAR] [--spin -0.998..0.998] [--radius M]
         [--theta DEG] [--phi DEG] [--roll DEG] [--fov DEG] [--yaw DEG]
         [--time M] [--outer M] [--no-disc] [--sky GAIN] [--ev STOPS]
-        [--layer thermal|shift|temperature|order|delay|visible] [--stats] [--paused]
+        [--layer thermal|shift|temperature|order|delay|visible] [--critical] [--stats] [--paused]
         [--capture IMAGE.png] [--clean] [--frames N] [--list-displays]
-        [--validate] [--test-controls] [--gallery DIRECTORY]
+        [--validate] [--test-controls] [--gallery DIRECTORY] [--fall-csv FILE]
         [--benchmark N] [--scenario motion|stationary|fall] [--profile FILE.csv]
         [--present]
 
@@ -51,9 +52,18 @@ Options parse(int argc,char** argv){
             return argv[++i];
         };
         auto number=[&](double low,double high){
-            Str s=next();size_t end=0;double x=std::stod(s,&end);
+            Str s=next();size_t end=0;double x;
+            try{x=std::stod(s,&end);}catch(const std::exception&){throw std::runtime_error("Expected a number for "+arg);}
             if(end!=s.size()||!(x>=low&&x<=high))throw std::runtime_error("Out of range for "+arg);
             return x;
+        };
+        auto integer=[&](int low,int high){
+            Str s=next();int value=0;
+            const auto end=s.data()+s.size();
+            auto r=std::from_chars(s.data(),end,value);
+            if(r.ec!=std::errc{}||r.ptr!=end||value<low||value>high)
+                throw std::runtime_error("Expected an integer from "+std::to_string(low)+" to "+std::to_string(high)+" for "+arg);
+            return value;
         };
         auto index=[&](std::initializer_list<SV> list){
             Str value=next();int n=0;
@@ -67,6 +77,9 @@ Options parse(int argc,char** argv){
         else if(arg=="--clean")o.noHud=true;
         else if(arg=="--no-disc")o.noDisk=true;
         else if(arg=="--paused")o.paused=true;
+        else if(arg=="--proper-clock"){o.mode=Mode::Fall;o.proper=true;}
+        else if(arg=="--compare"){o.mode=Mode::Fall;o.compare=true;}
+        else if(arg=="--critical")o.critical=true;
         else if(arg=="--stats")o.stats=true;
         else if(arg=="--present")o.present=true;
         else if(arg=="--no-vsync")o.noVsync=true;
@@ -79,18 +92,24 @@ Options parse(int argc,char** argv){
         else if(arg=="--panel")o.pane=Pane(index({"none","parameters","settings","presets","playback","help","layers"}));
         else if(arg=="--layer")o.layer=Layer(index({"thermal","shift","temperature","order","delay","visible"}));
         else if(arg=="--size"){
-            auto size=next();char tail;
-            if(std::sscanf(size.c_str(),"%dx%d%c",&o.w,&o.h,&tail)!=2||o.w<320||o.h<180||o.w>8192||o.h>8192||size_t(o.w)*o.h>36000000)
+            auto size=next();
+            const auto end=size.data()+size.size();
+            auto rw=std::from_chars(size.data(),end,o.w);
+            if(rw.ec!=std::errc{}||rw.ptr==end||*rw.ptr!='x')
+                throw std::runtime_error("Expected a pixel size like 3840x2160.");
+            auto rh=std::from_chars(rw.ptr+1,end,o.h);
+            if(rh.ec!=std::errc{}||rh.ptr!=end||o.w<320||o.h<180||o.w>8192||o.h>8192||size_t(o.w)*o.h>36000000)
                 throw std::runtime_error("Expected a pixel size like 3840x2160.");
         }
-        else if(arg=="--display")o.display=int(number(0,1000));
-        else if(arg=="--frames")o.frames=int(number(1,1e7));
-        else if(arg=="--benchmark")o.benchmark=int(number(1,1e6));
-        else if(arg=="--scenario"){o.scenario=next();if(o.scenario!="fall"&&o.scenario!="motion"&&o.scenario!="stationary")throw std::runtime_error("Unknown benchmark scenario.");}
+        else if(arg=="--display")o.display=integer(0,1000);
+        else if(arg=="--frames")o.frames=integer(1,10000000);
+        else if(arg=="--benchmark")o.benchmark=integer(1,1000000);
+        else if(arg=="--scenario"){o.scenarioSet=true;o.scenario=next();if(o.scenario!="fall"&&o.scenario!="motion"&&o.scenario!="stationary")throw std::runtime_error("Unknown benchmark scenario.");}
         else if(arg=="--profile")o.profile=fs::u8path(next());
+        else if(arg=="--fall-csv")o.track=fs::u8path(next());
         else if(arg=="--capture")o.capture=fs::u8path(next());
         else if(arg=="--gallery")o.gallery=fs::u8path(next());
-        else if(arg=="--preset")o.preset=int(number(0,5));
+        else if(arg=="--preset")o.preset=integer(0,5);
         else if(arg=="--mass")o.mass=number(3,1e10);
         else if(arg=="--spin")o.spin=number(-.998,.998);
         else if(arg=="--progress")o.progress=number(0,1);
@@ -106,6 +125,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--ev")o.exposure=number(-6,4);
         else throw std::runtime_error("Unknown argument "+arg);
     }
+    if(o.mode==Mode::Fall&&!o.scenarioSet)o.scenario="fall";
     return o;
 }
 fs::path resourceRoot(){
@@ -217,7 +237,7 @@ void apply(App& a,const Options& o){
     view.yaw=o.yaw*rad;
     if(o.roll<360)view.roll=o.roll*rad;
     s.layer=o.layer;a.lab.tab=o.tool;a.quality=o.quality;
-    a.hud=!o.noHud;a.perf=o.stats;a.paused=o.paused;a.pane=o.pane;
+    a.hud=!o.noHud;a.perf=o.stats;a.critical=o.critical;a.compare=o.compare;a.proper=o.proper;a.paused=o.paused;a.pane=o.pane;
     a.lastMove=-1;a.toastEnd=0;
 }
 void gallery(App& a,const fs::path& path){
@@ -234,15 +254,24 @@ void gallery(App& a,const fs::path& path){
     for(auto sample:{.0,.55,.68,.78,.934}){
         a.fall.seek(sample);take("fall-"+std::to_string(int(std::round(sample*100))));
     }
+    a.fall.seek(.68);a.compare=true;take("comparison");a.compare=false;
     a.setMode(Mode::Lab);
     for(int j=0;j<3;j++){
         a.lab.tab=Instrument(j);take(Str("lab-")+std::to_string(j));
     }
     a.sim.layer=Layer::Shift;a.lab.tab=Instrument::Ray;take("shift");
+    a.sim.layer=Layer::Order;a.critical=true;take("critical");
+    a.critical=false;a.sim.layer=Layer::Visible;take("visible");
 }
 int run(int argc,char** argv){
     Options o=parse(argc,argv);
     const bool automated=o.benchmark||o.validate||o.test||!o.capture.empty()||!o.gallery.empty();
+    if(!o.track.empty()){
+        Scene s=presetScene(o.preset);
+        writePlungeCSV(o.track,o.spin>-2?o.spin:s.spin,o.mass>0?o.mass:s.mass);
+        std::cout<<"Exported "<<o.track.filename().u8string()<<"\n";
+        if(!automated&&!o.list&&!o.frames&&!o.present)return 0;
+    }
     bool hidden=automated&&!o.present;
     Platform platform;platform.init(o,hidden);
     if(o.list)return 0;

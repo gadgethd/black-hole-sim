@@ -4,6 +4,10 @@ This software uses SDL 3, FreeType, libpng and zlib. The Windows and macOS
 static builds include the dependency copyright notices in this directory.
 System libraries in the Linux build are supplied by the distribution.
 
+The optional NVIDIA build incorporates the CUDA Runtime. CUDA is a
+trademark of NVIDIA Corporation. For the terms applicable to this
+component, see https://docs.nvidia.com/cuda/archive/13.2.0/eula/index.html.
+
 Portions of this software are copyright © 2026 The FreeType Project
 (https://freetype.org). All rights reserved.
 

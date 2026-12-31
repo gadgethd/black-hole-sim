@@ -65,7 +65,8 @@ endfunction()
 file(GLOB _umbra_resources RELATIVE "${PROJECT_SOURCE_DIR}" CONFIGURE_DEPENDS
     shaders/*.vert shaders/*.frag shaders/*.glsl assets/fonts/*.ttf assets/fonts/*.otf
     assets/fonts/*LICENSE* assets/sky/gaia_?.rgb9e5 assets/sky/checksums.sha256
-    assets/sky/README.md assets/umbra.png docs/*.md README.md LICENSE LICENSE.md)
+    assets/sky/README.md assets/umbra.png docs/*.md screenshots/*.jpg
+    scripts/README.md README.md LICENSE LICENSE.md)
 foreach(_resource IN LISTS _umbra_resources)
     get_filename_component(_folder "${_resource}" DIRECTORY)
     if(NOT _folder)
@@ -85,3 +86,7 @@ if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
     endforeach()
 endif()
 umbra_resource("${CMAKE_CURRENT_LIST_DIR}/ThirdParty.txt" licenses)
+if(UNIX AND NOT APPLE)
+    install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/install-menu.sh" DESTINATION .)
+    install(FILES "${PROJECT_SOURCE_DIR}/assets/umbra.svg" DESTINATION assets)
+endif()

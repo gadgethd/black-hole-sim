@@ -81,6 +81,19 @@ Stored solutions form brackets in log horizon gap. At display time the code solv
 
 The direct track ends when the frequency ratio drops below `10⁻⁷`, the precomputed late-time window reaches 100 M beyond the local flight's KS duration, or a direct solution can no longer be resolved. These are computational limits. Outside the solved interval the image is marked unavailable. All received emission events remain strictly exterior, including after the local camera crosses the horizon.
 
+## Two-camera playback and exported measurements
+
+Press **T** in Fall to switch between the inset and synchronized half-width cameras. The wider stereographic field on the left keeps the limb in view. On the right the rectilinear telescope changes its field to keep the direct beacon in frame. The marker is an instrument overlay. It disappears with **H**. The camera orientation, arrival time and observed frequency are all computed before this overlay.
+
+The default 36-second presentation spends 68% of its time reaching the outer horizon and another 20% reaching the local integration limit. Each interval maps a normalized playback coordinate $x$ to the fraction $x(1+b-bx)$ of that interval's proper time, with $b=0.88$ before crossing and $b=0.76$ after crossing. The last 12% lets only the distant clock run on. **L** switches to real time by inverting these same curves. The clock follows local proper seconds until the stop and then receiver proper seconds. Toggling the clock preserves the current event.
+
+Use **F9** or `umbra --mass 4300000 --spin 0.56 --fall-csv plunge.csv`. The command also runs headless without creating a graphics context. It writes a complete track in 1,001 samples, including the outer horizon at row index 680 (counting the first data row as zero) and the numerical guard at index 880. The grid is uniform in presentation fraction. Use the time columns for physical derivatives.
+
+- `proper_s`, `t_KS_s`, `r_M`, `r_km`, polar angle `theta_rad` measured from the spin axis and azimuth `phi_KS_rad` specify the local event. The dimensionless velocity columns use geometric units and `dphiKS_dtau_M` is per $t_g$.
+- The three signed `tide_*_g_2m` values are differential accelerations in standard gravities over two metres. Their sum vanishes in vacuum.
+- `receiver_elapsed_s` begins at the first signal's arrival. The absolute coordinate time `observer_tKS_s` includes the initial propagation delay. `emission_tKS_s + KS_travel_s` reproduces it within the shooting tolerance. `frequency_ratio` is the received frequency divided by the emitted frequency.
+- After the numerical guard the local state is left blank. The telescope continues receiving strictly exterior emissions.
+
 ## An analytic comparison at infinity
 
 Separately, for each exterior event consider a ray along the outgoing principal null direction. In Boyer–Lindquist coordinates take `k^μ = (B/Δ, 1, 0, a/Δ)`, with `−k_t = 1`. See [Bonga, Grant and Prabhu, Appendix C, Eqs. C.3–C.4](https://arxiv.org/pdf/1911.04514#page=39) at zero charge. In Kerr these principal rays reach different azimuths at infinity. A synchronized ring of ideal receivers measures the signal. In Schwarzschild a single radial receiver suffices. This analytic comparison has its own light path and frequency ratio.

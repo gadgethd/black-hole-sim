@@ -1,8 +1,10 @@
 #include "checks.hpp"
+#include "photometry.hpp"
 #include <cstdio>
 #include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <chrono>
 
 namespace umbra {
@@ -41,6 +43,100 @@ void compare(const std::vector<RayValue>& data,const Scan& s,Errors& e){
         e.worst=std::max(e.worst,error);e.sum+=error;
     }
 }
+// Validate the light before exposure, scatter, tone mapping or the UI.
+// Image-order colors let a CPU quadrature test both subpixel sampling and
+// the sparse CUDA lookup without comparing implementation-specific hashes.
+void validateRadiance(Render& renderer){
+    constexpr int w=160,h=90;
+    std::vector<RayValue> light(w*h);
+    Scene scene;
+    scene.sky=scene.turbulence=scene.optics=0;
+    auto s=renderer.prepare(scene,w,h,1,Quality::Settled);
+    const auto endpoints=renderer.readback(s,renderer.cuda);
+    auto measure=[&](Layer layer){
+        scene.layer=layer;
+        renderer.render(scene,s,w,h);
+        renderer.primary.light.bind();
+        glReadPixels(0,0,w,h,GL_RGBA,GL_FLOAT,light.data());
+        ensureGL("Checking linear radiance");
+    };
+    measure(Layer::Order);
+    auto cam=gr::camera(s.view.r,s.spin,s.view.theta,0.,false);
+    auto axes=s.view.axes();
+    const V palette[]={{.056,.135,.18},{.038,.91,.85},{2.,.47,.019},{3.,2.6,2.5}};
+    double total=0;
+    int n=0,bad=0,mixed=0;
+    int grid=s.refine*2;
+    for(int y=1;y<h-1;y++)for(int x=1;x<w-1;x++){
+        int p=y*w+x;
+        bool edge=false;
+        for(int q:{p+1,p-1,p+w,p-w}){
+            const auto& a=endpoints[p];
+            const auto& b=endpoints[q];
+            edge|=(a.w>0)!=(b.w>0)||(a.w>0&&b.w>0&&std::round(a.y/8)!=std::round(b.y/8));
+        }
+        if(!edge)continue;
+        V exact{};
+        int first=-2;
+        bool multiple=false;
+        for(int j=0;j<grid;j++)for(int i=0;i<grid;i++){
+            auto d=axes.sight((2*(x+(i+.5)/grid)/w-1)*s.aspect,2*(y+(j+.5)/grid)/h-1);
+            auto z=gr::trace(cam,{d.x,d.y,d.z},s.inner,s.outer,.015,2800);
+            int source=z.kind==1?std::min(3,z.order):-1;
+            if(source>=0)exact=exact+palette[source];
+            if(first==-2)first=source;
+            if(first!=source)multiple=true;
+        }
+        if(multiple)++mixed;
+        V actual{light[p].x,light[p].y,light[p].z};
+        double error=(actual-exact*(1./(grid*grid))).length();
+        require(std::isfinite(error),"Nonfinite subpixel radiance");
+        total+=error;
+        if(error>.005)++bad;
+        ++n;
+    }
+    require(n>100&&mixed>30,"Insufficient edge variation");
+    std::cout<<"Linear image order, "<<grid*grid<<" rays per refined pixel, "<<n
+             <<" edge pixels, "<<mixed<<" mixed, mean RGB error "<<total/n<<", outliers "<<bad<<"\n";
+    require(total/n<.004&&bad<n/40,"Subpixel quadrature error");
+
+    s.refine=0;
+    measure(Layer::Visible);
+    double peak=disk::temperature(renderer.table.peak,scene.mass,.07,scene.spin);
+    double gain=.65*photometry::inverse_y(peak);
+    int count=0;
+    double worst=0;
+    for(int i=0;i<w*h;i+=7){
+        auto ray=endpoints[i];
+        if(ray.w<=0||ray.x<s.inner+.05||ray.x>s.outer-.05)continue;
+        double t=clamp((1.-ray.x/s.outer)/.38,0.,1.);
+        double flux=disk::flux(ray.x,scene.spin)*t*t*(3-2*t);
+        double temp=disk::temperature(flux,scene.mass,scene.edd,scene.spin);
+        auto rgb=photometry::sample(ray.w*temp);
+        V predicted{std::max(0.,rgb[0]),std::max(0.,rgb[1]),std::max(0.,rgb[2])};
+        V actual{light[i].x,light[i].y,light[i].z};
+        double err=(actual-predicted*gain).length()/(.02+gain*predicted.length());
+        require(std::isfinite(err),"Nonfinite optical radiance");
+        worst=std::max(worst,err);++count;
+    }
+    std::cout<<"Visible band, "<<count<<" disc samples, worst normalized RGB error "<<worst<<"\n";
+    require(count>100&&worst<.008,"Optical spectrum mismatch");
+
+    // A dark gap inside a radiating surface points to a filter or
+    // numerical issue. Exclude the physical zero-flux inner and outer rims.
+    scene.turbulence=1.16;
+    measure(Layer::Thermal);
+    int missing=0,sampled=0;
+    for(int i=0;i<w*h;i++){
+        auto h0=endpoints[i],rgb=light[i];
+        require(std::isfinite(rgb.x+rgb.y+rgb.z),"Nonfinite thermal radiance");
+        if(h0.w<.42||h0.x<s.inner+.6||h0.x>.84*s.outer)continue;
+        ++sampled;
+        if(!(rgb.x+rgb.y+rgb.z>0))++missing;
+    }
+    std::cout<<"Thermal surface, "<<missing<<" dropouts in "<<sampled<<" interior samples.\n";
+    require(sampled>500&&missing==0,"Thermal source dropout");
+}
 double now(){return double(SDL_GetPerformanceCounter())/SDL_GetPerformanceFrequency();}
 }
 void validate(App& app){
@@ -71,6 +167,7 @@ void validate(App& app){
         require(!e.nonfinite&&e.wrong<=e.n/1000&&e.large<=e.n/500&&e.exhausted<=3,"GPU endpoint disagreement");
         require(e.hits[0]>200&&e.hits[1]>200&&e.hits[2]>200,"No dynamic range in transfer map");
     }
+    validateRadiance(render);
     app.sim=before;
     app.update(0,true);app.draw();
     auto& target=render.primary.display;
@@ -87,10 +184,27 @@ void validate(App& app){
 void verifyControls(App& a){
     auto step=[&]{a.update(.001,true);a.draw();};
     auto click=[&](float x,float y){
-        SDL_Event e{};e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=x*a.px;e.button.y=y*a.px;
+        int w=a.width,h=a.height;
+        if(!a.hidden)SDL_GetWindowSize(a.window,&w,&h);
+        SDL_Event e{};e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;
+        e.button.x=x*w/a.W;e.button.y=y*h/a.H;
         a.handle(e);e.type=SDL_EVENT_MOUSE_BUTTON_UP;a.handle(e);step();
     };
     auto key=[&](SDL_Scancode k){a.key(k,SDL_KMOD_NONE);step();};
+    for(double spin:{-.998,0.,.56,.998}){
+        Flight test(spin);
+        double horizon=test.plunge.horizonTau(),end=test.plunge.duration();
+        test.advanceProper(horizon*.75);
+        require(std::abs(test.local.tau-.75*horizon)<1e-10,"Proper clock rate");
+        test.advanceProper(.25*horizon);
+        require(std::abs(test.local.r-orbit::horizon(spin))<1e-9,"Clock at the horizon");
+        test.advanceProper((end-horizon)*.5);
+        require(std::abs(test.local.tau-.5*(end+horizon))<1e-10,"Clock after horizon");
+        test.advanceProper((end-horizon)*.5+4.5);
+        require(std::abs(test.elapsed-test.local.tKS*test.scope.lapse()-4.5)<1e-9,"Telescope-only clock");
+        test.advanceProper(100.);
+        require(test.progress==1.&&test.local.r==test.plunge.stopRadius(),"Finite physical endpoint");
+    }
     step();click(a.W-104,a.H-55);
     require(a.pane==Pane::Parameters,"Parameter button");
     click(a.W-110,178+29);require(a.sim.spin==0.,"Schwarzschild selector");
@@ -99,12 +213,24 @@ void verifyControls(App& a){
     click(a.W*.5f-6,46);require(a.mode==Mode::Fall,"Fall tab");
     click(a.W*.73f,a.H-51);require(a.paused&&a.fall.progress>.68&&a.fall.distant.valid,"Plunge scrub and synchronization");
     click(75,130);require(a.sim.mass==10,"Mass selection");
+    click(a.W-195,226);
+    require(a.dualView()&&a.renderer.remote.display.w==a.width-a.width/2,"Dual telescope");
+    require(a.active.width==a.width/2&&a.renderer.primary.display.w==a.width,"Two half-width sensors");
+    key(SDL_SCANCODE_H);
+    require(!a.hud&&a.dualView()&&a.active.shiftX==0,"Unobstructed split frame");
+    key(SDL_SCANCODE_H);
+    key(SDL_SCANCODE_T);require(!a.dualView(),"Return to inset");
+    a.key(SDL_SCANCODE_L,SDL_KMOD_NONE);
+    require(a.proper,"Proper clock toggle");
+    a.key(SDL_SCANCODE_L,SDL_KMOD_NONE);
     auto before=a.fall.camera().fov;
     key(SDL_SCANCODE_P);
     click(a.W-90,407);require(!a.fall.autoLens&&std::abs(a.fall.camera().fov-before)<1.e-12,"Locking the lens");
     key(SDL_SCANCODE_ESCAPE);
     key(SDL_SCANCODE_3);require(a.mode==Mode::Lab,"Lab mode");
     click(a.center()-30,a.H*.48f);require(a.lab.x<0&&a.lab.y>0,"Probe selection");
+    click(a.W-80,708);require(a.critical,"Analytic critical curve");
+    key(SDL_SCANCODE_C);require(!a.critical,"Toggle critical curve");
     click(a.W-25-a.railWidth()*.5f,126);require(a.lab.tab==Instrument::Orbits,"Orbits tab");
     click(a.W-85,126);require(a.lab.tab==Instrument::Spacetime,"Spacetime tab");
     key(SDL_SCANCODE_V);require(a.sim.layer==Layer::Shift,"Change layer");
@@ -115,18 +241,45 @@ void verifyControls(App& a){
     require(fs::create_directory(scratch),"Creating the capture test directory");
     a.exports=scratch;
     a.exportRay();
+    a.exportFall();
+    require(a.writing.valid(),"Starting the measurement export");
+    a.writing.get();
     key(SDL_SCANCODE_F12);
     require(a.writing.valid(),"Starting the PNG worker");
     a.writing.get();
-    bool png=false,csv=false;
+    bool png=false,csv=false,trajectory=false;
     for(const auto& f:fs::directory_iterator(scratch)){
         if(f.path().extension()==".png")png=f.file_size()>1024;
-        if(f.path().extension()==".csv")csv=f.file_size()>160;
+        if(f.path().extension()==".csv"){
+            if(f.path().filename().u8string().find("Plunge-")==0){
+                std::ifstream stream(f.path());
+                Str row;int rows=0;
+                while(std::getline(stream,row)){
+                    require(std::count(row.begin(),row.end(),',')==24,"CSV columns");
+                    int index=rows++-1;
+                    if(index<0)continue;
+                    std::istringstream input(row);
+                    Str col[25];
+                    for(auto& field:col)std::getline(input,field,',');
+                    auto n=[&](int i){return std::stod(col[i]);};
+                    if(index==680)require(col[1]=="horizon"&&n(4)==n(8),"CSV event horizon");
+                    if(index==880)require(col[1]=="guard"&&n(5)==n(8),"CSV local limit");
+                    if(index>880){
+                        require(col[1]=="receiver_only","CSV final clock");
+                        for(int i=6;i<=17;i++)require(col[i].empty(),"CSV undefined local state");
+                    }else require(std::abs(n(15)+n(16)+n(17))<1.e-10*n(15),"CSV vacuum tidal trace");
+                    require(n(22)>n(4)&&n(24)>0.,"CSV exterior signal");
+                    double tg=orbit::massSeconds(n(2));
+                    require(std::abs(n(21)+n(23)-n(19))<2.04e-8*tg,"CSV emission and reception time");
+                }
+                trajectory=rows==1002;
+            }else csv=f.file_size()>160;
+        }
         fs::remove(f.path());
     }
     a.exports=exports;
     fs::remove(scratch);
-    require(png&&csv,"Screenshot and ray exports");
+    require(png&&csv&&trajectory,"Screenshot and measurement exports");
     key(SDL_SCANCODE_1);key(SDL_SCANCODE_H);require(!a.hud,"Hide interface");key(SDL_SCANCODE_H);
     key(SDL_SCANCODE_F);require(a.manual,"Free flight");
     a.move({1.,.2,.3},.25);step();require(a.sim.view.r<40,"Free flight translation");
@@ -189,7 +342,7 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
         const auto& card=a.renderer.hw;
         double trace=s.traced?s.traceMs:0.;
         wall.push_back(prev);kernel.push_back(trace);shading.push_back(s.shadeMs);
-        double ratio=double(s.w)/a.width;
+        double ratio=double(s.w)/a.localWidth();
         minScale=std::min(minScale,ratio);avgScale+=ratio;
         if(i%12==0&&card.gpu>=0){++utilSamples;util+=card.gpu;peakUtil=std::max(peakUtil,card.gpu);}
         peakDevice=std::max(peakDevice,card.used);peakApp=std::max(peakApp,card.appUsed);

@@ -55,10 +55,28 @@ void Flight::seek(double p){
         if(progress>=fallLimit){tau=end;clockRate=0;}
     }
     local=plunge.atTau(tau);
-    auto last=plunge.atTau(end);
     double extra=std::max(0.,(progress-fallLimit)/(1.-fallLimit));
-    elapsed=local.tKS*scope.lapse()+extra*std::min(42.,std::max(0.,scope.duration()-last.tKS*scope.lapse()-.001));
+    elapsed=local.tKS*scope.lapse()+extra*tail();
     distant=scope.atReception(elapsed);
+}
+double Flight::tail()const{
+    double arrival=plunge.atTau(plunge.duration()).tKS*scope.lapse();
+    return clamp(scope.duration()-arrival-.001,0.,42.);
+}
+void Flight::advanceProper(double durationM){
+    if(durationM<=0||progress>=1)return;
+    // Invert the two display quadratics to keep the timeline markers
+    // fixed as the observer clock advances at one physical second per s.
+    auto inverse=[](double x,double b){
+        return 2*x/(1+b+std::sqrt(sq(1+b)-4*b*x));
+    };
+    double crossing=plunge.horizonTau(),limit=plunge.duration();
+    double extra=std::max(0.,(progress-fallLimit)/(1.-fallLimit))*tail();
+    double next=local.tau+extra+durationM;
+    if(next<crossing)seek(fallHorizon*inverse(next/crossing,.88));
+    else if(next<limit)seek(fallHorizon+(fallLimit-fallHorizon)*inverse((next-crossing)/(limit-crossing),.76));
+    else if(tail()>0)seek(fallLimit+(1.-fallLimit)*(next-limit)/tail());
+    else seek(1.);
 }
 View Flight::camera()const{
     View v=look;v.r=local.r;v.theta=local.theta;v.phi=local.phi;
@@ -106,6 +124,7 @@ void App::resize(int w,int h){
 }
 float App::railWidth()const{return clamp(W*.247f,350.f,400.f);}
 float App::reserved()const{
+    if(dualView())return W*.5f;
     if(!hud)return 0;
     if(pane==Pane::Help)return mode==Mode::Lab?railWidth()+34:0;
     if(pane==Pane::Parameters||pane==Pane::Settings)return 373;
@@ -139,20 +158,34 @@ void App::resetView(){
         sim.view=View{};lab.x=-.31;lab.y=.49;hint("Camera reset");
     }
 }
-void App::preset(int n){
-    sim=Scene{};pane=Pane::None;autoOrbit=false;manual=false;paused=false;
+Scene presetScene(int n){
+    Scene sim{};
     if(n==1){sim.mass=10;sim.spin=0;sim.view.theta=83*rad;sim.view.r=49;sim.view.roll=0;sim.outer=32;}
     if(n==2){sim.mass=6.5e9;sim.spin=.94;sim.view.theta=32*rad;sim.view.r=48;sim.view.fov=48*rad;sim.view.roll=0;sim.outer=17;}
     if(n==3){sim.spin=.998;sim.mass=12;sim.view.r=27;sim.view.theta=77*rad;sim.view.fov=59*rad;sim.view.roll=-12*rad;sim.outer=18;}
     if(n==4){sim.spin=-.84;sim.view.r=52;sim.view.theta=88*rad;sim.view.roll=7*rad;sim.outer=36;}
     if(n==5){sim.spin=0;sim.disk=false;sim.sky=4;sim.view.r=12;sim.view.fov=71*rad;sim.view.roll=0;}
+    return sim;
+}
+void App::preset(int n){
+    sim=presetScene(n);pane=Pane::None;autoOrbit=false;manual=false;paused=false;
     if(mode==Mode::Fall)fall=Flight(sim.spin);
     lastMove=total;
 }
 void App::hint(Str s){toast=std::move(s);toastEnd=total+2.6;}
 Str App::clockLabel()const{
-    if(mode==Mode::Fall)return units(speeds[speed])+"×";
+    if(mode==Mode::Fall)return proper?"1 s/s":units(speeds[speed])+"×";
     return units(rates[rate])+" M/s";
+}
+View App::fallCamera()const{
+    auto v=fall.camera();
+    if(dualView()&&fall.autoLens){
+        // The observer keeps a stereographic lens on a narrower sensor.
+        // Widen its vertical angle to preserve the view of the limb.
+        double widthFactor=std::max(1.,2.24*height/width);
+        v.fov=std::min(245*rad,4*std::atan(widthFactor*std::tan(.25*v.fov)));
+    }
+    return v;
 }
 void App::move(V v,double dt){
     auto& c=sim.view;
@@ -196,7 +229,7 @@ void App::turn(float dx,float dy){
     if(drag==Drag::Scrub||(mode==Mode::Fall&&drag!=Drag::Look))return;
     if(drag==Drag::Look){
         auto& v=mode==Mode::Fall?fall.look:sim.view;
-        double factor=(mode==Mode::Fall?fall.camera().fov:v.fov)*1.4/H;
+        double factor=(mode==Mode::Fall?fallCamera().fov:v.fov)*1.4/H;
         v.yaw=wrapped(v.yaw-dx*factor);v.pitch=clamp(v.pitch+dy*factor,-pi*.499,pi*.499);
         if(mode!=Mode::Fall)manual=true;
     }else{
@@ -223,6 +256,11 @@ void App::key(SDL_Scancode k,SDL_Keymod mods){
     case SDL_SCANCODE_3:setMode(Mode::Lab);break;
     case SDL_SCANCODE_TAB:setMode(Mode((int(mode)+1)%3));break;
     case SDL_SCANCODE_SPACE:togglePause();break;
+    case SDL_SCANCODE_F9:
+        if(mode==Mode::Fall)exportFall();
+        else if(mode==Mode::Lab&&lab.tab==Instrument::Ray)exportRay();
+        else hint("Choose Fall or the photon inspector to export measurements");
+        break;
     case SDL_SCANCODE_F11:toggleFullscreen();break;
     case SDL_SCANCODE_F12:save=true;saveUi=(mods&SDL_KMOD_SHIFT)!=0;break;
     case SDL_SCANCODE_F3:perf=!perf;break;
@@ -239,11 +277,24 @@ void App::key(SDL_Scancode k,SDL_Keymod mods){
     case SDL_SCANCODE_B:sim.disk=!sim.disk;break;
     case SDL_SCANCODE_O:if(mode!=Mode::Fall)autoOrbit=!autoOrbit;break;
     case SDL_SCANCODE_G:grid=!grid;break;
+    case SDL_SCANCODE_L:
+        if(mode==Mode::Fall){
+            proper=!proper;
+            hint(proper?"Matching the observer’s proper clock":"Time-scaled replay");
+        }
+        break;
+    case SDL_SCANCODE_T:
+        if(mode==Mode::Fall){hud=true;compare=!compare;pane=Pane::None;slide=reserved();lastMove=total;}
+        break;
+    case SDL_SCANCODE_C:
+        if(mode!=Mode::Fall){critical=!critical;hud=true;}
+        else hint("The vacuum critical curve is available in Explore and Science Lab");
+        break;
     case SDL_SCANCODE_P:hud=true;setPane(Pane::Parameters);break;
     case SDL_SCANCODE_V:sim.layer=Layer((int(sim.layer)+1)%int(std::size(layersText)));hint(layersText[int(sim.layer)]);break;
     case SDL_SCANCODE_MINUS:case SDL_SCANCODE_EQUALS:{
         int d=k==SDL_SCANCODE_MINUS?-1:1;
-        if(mode==Mode::Fall)speed=clamp(speed+d,0,5);
+        if(mode==Mode::Fall){speed=clamp(speed+d,0,5);proper=false;}
         else rate=clamp(rate+d,0,9);
         hint(clockLabel());break;}
     case SDL_SCANCODE_LEFT:case SDL_SCANCODE_RIGHT:
@@ -302,7 +353,7 @@ void App::handle(const SDL_Event& e){
         double dir=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-1:1;
         double factor=std::exp(-.095*dir*e.wheel.y);
         if(mode==Mode::Fall){
-            fall.look.fov=clamp(fall.camera().fov*factor,34*rad,245*rad);fall.autoLens=false;
+            fall.look.fov=clamp(fallCamera().fov*factor,34*rad,245*rad);fall.autoLens=false;
         }else if(manual||(SDL_GetModState()&SDL_KMOD_CTRL))
             sim.view.fov=clamp(sim.view.fov*factor,6*rad,125*rad);
         else{
@@ -316,7 +367,7 @@ void App::handle(const SDL_Event& e){
 void App::update(double dt,bool instant){
     if(writing.valid()&&writing.wait_for(std::chrono::seconds(0))==std::future_status::ready){
         try{writing.get();hint("Saved to Pictures / Umbra");}
-        catch(const std::exception&){hint("Could not save the image");}
+        catch(const std::exception&){hint("Could not save the export");}
     }
     double raw=dt;dt=std::min(.1,dt);total+=dt;delta=dt;
     bool runningFall=mode==Mode::Fall&&!paused&&fall.progress<fallLimit;
@@ -339,7 +390,11 @@ void App::update(double dt,bool instant){
     sim.view.r=clamp(sim.view.r,orbit::horizon(sim.spin)+.035,250.);
     if(mode==Mode::Fall){
         if(sim.spin!=fall.plunge.spin()){fall=Flight(sim.spin);paused=true;}
-        if(!paused){fall.seek(fall.progress+dt*speeds[speed]/36.);if(fall.progress>=1)paused=true;}
+        if(!paused){
+            if(proper)fall.advanceProper(raw/orbit::massSeconds(sim.mass));
+            else fall.seek(fall.progress+dt*speeds[speed]/36.);
+            if(fall.progress>=1)paused=true;
+        }
     }else{
         if(!paused){
             sim.time+=dt*rates[rate];
@@ -350,34 +405,49 @@ void App::update(double dt,bool instant){
     }
     shown=sim;
     if(mode==Mode::Fall){
-        shown.view=fall.camera();shown.time=fall.local.tKS;
+        shown.view=fallCamera();shown.time=fall.local.tKS;
         double r=fall.local.r;
         if(sim.layer==Layer::Thermal)
             shown.exposure-=std::log2(1.+10./(r*r))+1.24*r/(r+.6);
     }
     double target=reserved();
-    slide=instant?target:mix(slide,target,1.-std::exp(-dt*17.));
+    slide=instant||dualView()?target:mix(slide,target,1.-std::exp(-dt*17.));
     if(std::abs(slide-target)<.08)slide=target;
     if(total-lastSensor>.45){lastSensor=total;renderer.sensors();}
     bool motion=runningFall||total-lastMove<.24||slide!=target;
     float renderScale=quality==Quality::Adaptive&&motion?read.scale:1;
     Quality q=quality==Quality::Adaptive&&!motion?Quality::Settled:quality;
-    active=renderer.prepare(shown,width,height,renderScale,q,float(slide)/H,0);
+    // With a split sensor, ray trace the local half only. Its optical
+    // centre is already correct, even when the instruments are hidden.
+    active=renderer.prepare(shown,localWidth(),height,renderScale,q,dualView()?0.f:float(slide)/H,0);
 }
 void App::draw(){
     if(!hidden&&hud!=SDL_CursorVisible()){
         if(hud)SDL_ShowCursor();else SDL_HideCursor();
     }
-    if(mode==Mode::Fall&&hud){
+    if(mode==Mode::Fall&&(hud||dualView())){
         auto& obs=fall.distant;
         Scene external=sim;external.layer=sim.layer==Layer::Visible?Layer::Visible:Layer::Thermal;
-        external.view={obs.r,obs.theta,obs.phi,0,0,0,obs.fov,false,false};
+        const double field=2*std::atan(telescopeZoom()*std::tan(.5*obs.fov));
+        external.view={obs.r,obs.theta,obs.phi,0,0,0,field,false,false};
         external.time=obs.observerKS;
         int iw=std::max(384,int(std::round(307*px))),ih=int(std::round(iw/1.75));
-        auto scope=renderer.prepare(external,iw,ih,1,Quality::Native);
+        if(dualView()){iw=width-width/2;ih=height;}
+        auto scope=renderer.prepare(external,iw,ih,1,
+            dualView()&&quality==Quality::Precision?Quality::Precision:Quality::Native);
+        if(dualView()&&quality==Quality::Adaptive&&read.scale>.99f)scope.refine=1;
         renderer.render(external,scope,iw,ih,true);
     }
-    auto& frame=renderer.render(shown,active,width,height);
+    auto& frame=renderer.render(shown,active,localWidth(),height,false,width);
+    if(dualView()){
+        // Compose both photographed skies before drawing the instruments
+        // so a clean capture retains both synchronized viewpoints.
+        auto& other=renderer.remote.display;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,other.fb);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,frame.fb);
+        glBlitFramebuffer(0,0,other.w,other.h,width/2,0,width,height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        frame.bind();
+    }
     if(save&&!saveUi)saveFrame(false);
     ui.begin(width,height,px);areas.clear();
     if(hud){compose();frame.bind();ui.draw(renderer.remote.display.id);}

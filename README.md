@@ -6,6 +6,19 @@ A native desktop black hole simulator for Linux, Windows and macOS. Fly around a
 
 Umbra integrates Kerr null geodesics on the GPU. Spin zero gives Schwarzschild. The disc, its multiple images and the lensed Milky Way all share the same photon paths. CUDA and OpenGL share device memory on an NVIDIA Linux build. A portable OpenGL 4.1 renderer runs the same equations without CUDA. The application works offline.
 
+## Downloads
+
+Choose a package under **Releases** on the GitHub project page. Extract the entire archive and leave the assets next to the executable. Every archive includes the complete sky.
+
+| System | Package and launch |
+| --- | --- |
+| Fedora 45 x86-64, NVIDIA Ada | Use the CUDA archive with a recent NVIDIA driver and NVML. Run `./umbra`. |
+| Fedora 45 x86-64, other graphics | Use the OpenGL archive. Run `./umbra`. |
+| Windows x64 | Open `Umbra/umbra.exe`. The executable is unsigned. |
+| macOS 13 or later | Choose arm64 for Apple silicon or x64 for Intel. Open `Umbra.app`. The bundle is ad hoc signed and has no Apple notarization. |
+
+The Fedora packages depend on the system SDL 3, FreeType, libpng and OpenGL libraries. Run `./install-menu.sh` in the extracted folder to add the launcher to the current user's desktop menu. The desktop launcher follows this copy, so rerun the script after moving it. Source builds can use `./scripts/install-menu.sh`.
+
 ## First flight
 
 - **Explore** — Drag to orbit. Scroll to change radius, or right-drag to look freely. Press **P** to tune mass, signed spin, inclination, the disc and its accretion rate. The title at lower left opens six starting configurations.
@@ -15,6 +28,10 @@ Umbra integrates Kerr null geodesics on the GPU. Spin zero gives Schwarzschild. 
 | First-person fall and delayed telescope | Photon inspector |
 | --- | --- |
 | ![Horizon passage](screenshots/fall.jpg) | ![Science Lab](screenshots/lab.jpg) |
+
+Press **T** in Fall to fill the screen with both cameras. At this instant the probe crosses the horizon. The receiver still sees a much earlier emission, from a radius of 6.18 GM/c². The marker follows the ray that connects the emitter and receiver.
+
+![Two clocks at horizon crossing](screenshots/comparison.jpg)
 
 ### Controls
 
@@ -26,12 +43,15 @@ Umbra integrates Kerr null geodesics on the GPU. Spin zero gives Schwarzschild. 
 | Z X · Ctrl + wheel | Roll, change field of view |
 | Space · − / + | Play or pause, change rate |
 | P · B · V | Parameters, disc visibility, observation layer |
+| C | Overlay the analytic vacuum capture boundary in Explore or Science Lab |
+| T · L · ← → | In Fall, compare both views, match the physical clock, step through the replay |
+| F9 | Export a photon trajectory in Science Lab or both clocks and tidal data in Fall |
 | H · G · F3 | Interface, guides, performance monitor |
 | F11 · F12 | Fullscreen, save a clean PNG |
 | Shift + F12 | Save a PNG with the instruments |
 | F1 · Esc | Field guide, close panel or exit fullscreen |
 
-Images and trajectory exports go to the Umbra folder inside Pictures. The first connected 3840 × 2160 screen is preferred when starting on a multi-display system. Use `--windowed` to launch in a resizable window.
+Images and measurements go to the Umbra folder inside Pictures. The split view stays active with the interface hidden. The first connected 3840 × 2160 screen is preferred when starting on a multi-display system. Use `--windowed` to launch in a resizable window.
 
 ## Build
 
@@ -64,6 +84,10 @@ See [native build and packaging instructions](scripts/README.md) for Windows x64
 
 Press **V** to cycle through the thermal, frequency shift, temperature, image order, light travel time and visible light layers. The last one integrates the disc spectrum from 360 to 830 nm with an approximation of the CIE 1931 standard observer. It uses relative photographic exposure. The color scale in each measurement layer shares its shader with the corresponding legend.
 
+| Light in the visible band | Image order and critical curve |
+| --- | --- |
+| ![Visible light from an optically thick disc](screenshots/visible.jpg) | ![The vacuum boundary and successive orders of the disc image](screenshots/critical.jpg) |
+
 ## Experiments and validation
 
 ```sh
@@ -72,6 +96,10 @@ ctest --test-dir build --output-on-failure
 ./bin/umbra --capture shadow.png --clean --size 3840x2160 --spin 0 --no-disc
 ./bin/umbra --capture visible.png --layer visible --clean --quality precision --size 3840x2160
 ./bin/umbra --capture horizon.png --mode fall --progress 0.68 --size 3840x2160
+./bin/umbra --compare --progress 0.68 --capture clocks.png --size 3840x2160
+./bin/umbra --mode fall --proper-clock --mass 4300000
+./bin/umbra --mass 10 --spin 0 --fall-csv stellar.csv
+./bin/umbra --lab ray --layer order --critical --preset 3
 ./bin/umbra --benchmark 600 --size 3840x2160 --quality native --scenario motion --profile motion.csv
 ./bin/umbra --benchmark 600 --present --fullscreen --scenario fall --profile plunge.csv
 ```
@@ -80,12 +108,13 @@ The numerical suite checks the critical curve, weak and strong bending, a second
 
 ## Reading the image
 
-Radii are in GM/c² and times in GM/c³. At fixed dimensionless radius and spin the shadow is independent of mass. The mass changes physical lengths, times, temperatures and tidal forces. In Explore the camera samples a local zero-angular-momentum frame. Free flight is a camera control. In Fall the camera follows a timelike geodesic and uses a stereographic lens. Playback stretches the crossing so it can be inspected. The displayed proper time always comes from the geodesic.
+Radii are in GM/c² and times in GM/c³. At fixed dimensionless radius and spin the shadow is independent of mass. The mass changes physical lengths, times, temperatures and tidal forces. In Explore the camera samples a local zero-angular-momentum frame. Free flight is a camera control. In Fall the camera follows a timelike geodesic and uses a stereographic lens. Playback stretches the crossing so it can be inspected. The displayed proper time always comes from the geodesic. In clock-matched mode one second of local proper time elapses per wall second. The 10-solar-mass plunge takes less than one millisecond. Use the default time-scaled replay or scrub the timeline to see it in detail.
 
 The default disc is an idealized optically thick equatorial surface with a zero-torque ISCO, a finite outer edge and orbiting emissivity fluctuations. The flux profile comes from [Page and Thorne](https://articles.adsabs.harvard.edu/pdf/1974ApJ...191..499P). Brightness includes the relativistic fourth-power frequency factor. The thermal view maps the ultraviolet or X-ray peak into a visible color range, with photographic exposure and adjustable optical scatter. Use the temperature and shift layers for quantitative work. The fluctuations are illustrative. This is a test-particle and radiative-transfer model, without a magnetohydrodynamics solver or a self-gravitating disc.
 
 The simulation ends before the inner horizon of a rotating hole or at a finite numerical radius near the Schwarzschild singularity. It makes no prediction of quantum gravity. The second telescope follows the direct image of a beacon with both emission and reception times solved. It can receive earlier light after the local calculation stops.
 
+- [4K performance on the RTX 4060 Ti](docs/performance.md)
 - [Ray equations, charts and accuracy](docs/geodesics-research.md)
 - [Infall, tidal forces and receiver timing](docs/plunge-research.md)
 - [Radiance, temperature and image order](docs/radiance-research.md)

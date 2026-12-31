@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "geodesic.cuh"
+#include "critical.hpp"
 #include <chrono>
 #include <iomanip>
 #include <limits>
@@ -49,6 +50,44 @@ void lineIn(Canvas& u,Point a,Point b,Rect r,float t,Color col){
 void plotBounds(Canvas& u,Rect b){
     u.box(b,11,Color(0x060a10));u.outline(b,11,line,.9);
 }
+}
+void App::criticalCurve(){
+    const auto& v=shown.view;
+    const CriticalCurve curve(v.r,shown.spin,v.theta);
+    auto frame=v.axes();
+    Rect view{10,79,2*center()-20,H-180};
+    Point prev{},anchor{};
+    bool connected=false,found=false;
+    float best=1.e9f;
+    // Project through the current lens. A section behind the camera
+    // never joins a section at the opposite edge of the viewport.
+    constexpr int steps=640;
+    for(int i=0;i<=steps;i++){
+        auto d=curve.at(i*(2*pi/steps)).direction;
+        const double z=dot(d,frame.forward);
+        if(z<1.e-5){connected=false;continue;}
+        float f=float((H*.5)/(frame.tanHalf*z));
+        Point at{center()+f*float(dot(d,frame.right)),H*.5f-f*float(dot(d,frame.up))};
+        if(connected&&i%8<5){
+            lineIn(ui,prev,at,view,3.9f,ink.fade(.68f));
+            lineIn(ui,prev,at,view,1.55f,aqua);
+        }
+        prev=at;connected=true;
+        float cost=sq(at.x-center()+H*.22f)+sq(at.y-H*.32f);
+        if(cost<best&&view.pad(50).has(at)&&at.x>199&&at.y>150){
+            anchor=at;best=cost;found=true;
+        }
+    }
+    if(found){
+        Rect label{anchor.x-177,anchor.y-55,139,30};
+        Point tip{anchor.x-24,label.cy()};
+        ui.line(anchor,tip,3.2,ink);ui.line(tip,{label.r(),tip.y},3.2,ink);
+        ui.line(anchor,tip,1.15,aqua);ui.line(tip,{label.r(),tip.y},1.15,aqua);
+        ui.dot(anchor,4,ink);ui.dot(anchor,2.6f,aqua);
+        ui.box(label,8,Color(0x051117,.95f));
+        ui.text("Critical curve   ·   C",label.mid(),12.3f,aqua,Medium);
+        hot(label,"Vacuum capture boundary. Turn off the disc with B.",[this]{critical=false;});
+    }
 }
 void App::exportRay(){
     Ray ray(shown,lab.x,lab.y,.009);
@@ -168,8 +207,10 @@ void App::rayPlot(Rect b){
         setting(x,y+223,w,"Mean disc temperature",scientific(t,3)+" K",warm);
     }
     ui.line(x,y+245,x+w,y+245,.9f,line);
-    switcher({x,y+255,w,36},"Neighboring rays",lab.fan,[this]{lab.fan=!lab.fan;});
-    button({x,y+303,w,39},"Export trajectory",Icon::Export,[this]{exportRay();},false,"Save the selected ray as CSV");
+    switcher({x,y+248,w,34},"Neighboring rays",lab.fan,[this]{lab.fan=!lab.fan;});
+    switcher({x,y+282,w,34},"Critical curve",critical,[this]{critical=!critical;},
+        "Vacuum capture boundary from spherical photon orbits  ·  C");
+    button({x,y+327,w,39},"Export trajectory",Icon::Export,[this]{exportRay();},false,"Save the selected ray as CSV  ·  F9");
     if(lab.expand){
         Rect q{26,92,center()*2-48,H-185};
         ui.box(q.pad(-4),14,Color(0x030508,.94f));drawChart(q);

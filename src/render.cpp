@@ -100,8 +100,13 @@ Render::Render(bool allowCuda){
     glGenerateMipmap(GL_TEXTURE_2D);params(GL_TEXTURE_2D,GL_LINEAR_MIPMAP_LINEAR,GL_REPEAT);
     ensureGL("Flow generation");
     loadSky(atlas);
-    if(SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")||
-       SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic")){
+    // Software rasterizers can advertise anisotropy yet introduce
+    // discontinuous dark streaks for highly eccentric disk footprints.
+    // Keep their trilinear filtering. Native GPUs get up to four taps.
+    const bool software=hw.name.find("llvmpipe")!=std::string::npos||
+        hw.name.find("softpipe")!=std::string::npos||hw.name.find("Software Renderer")!=std::string::npos;
+    if(!software&&(SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")||
+                   SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))){
         GLfloat supported=1;
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT,&supported);
         for(GLuint id:{flow.id,atlas}){
@@ -168,7 +173,7 @@ void Render::traceGL(const Scan& s,Target& dst){
     setCamera(p,s);
     triangle();
 }
-const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool telescope){
+const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool telescope,int combinedWidth){
     auto& path=telescope?remote:primary;
     bool useCuda=cuda&&!telescope;
     glBindVertexArray(vao);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);
@@ -201,9 +206,14 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         if(useCuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,path.transfer.id);
         tex(5,visible,GL_TEXTURE_1D);
         double temperature=disk::temperature(table.peak,scene.mass,scene.edd,scene.spin);
-        p.i("width",W);p.i("layer",int(scene.layer));p.f("spin",scene.spin);p.f("inner",table.inner);
+        p.i("width",W);p.i("height",H);p.i("layer",int(scene.layer));p.f("spin",scene.spin);p.f("inner",table.inner);
         p.f("outer",table.outer);p.f("invDx",table.inv_dx);p.f("peakQ",table.peak);p.f("peakT",temperature);
-        p.f("tNow",scene.time);p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
+        // Remove whole pairs of 104 M flow epochs before converting the
+        // clock to float. Keep their azimuthal offsets modulo one turn.
+        double pairs=std::floor(scene.time/208.);
+        p.f("tNow",scene.time-208.*pairs);
+        p.f("epochOffset",std::remainder(.763932*pairs,1.));
+        p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
         p.f("skyGain",scene.sky);p.f("diskGain",2.55*scene.edd/.07);
         // Auto-range the spectral instrument for the tremendous range of
         // mass scales. Mass-specific surface temperatures remain in kelvin.
@@ -256,7 +266,10 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         }
         glDisable(GL_BLEND);
     }
-    path.display.size(w,h,GL_RGBA8);path.display.bind();
+    // The other view fills the reserved region after this pass. Keep
+    // each lens's glare and reconstruction on its own side of the seam.
+    path.display.size(std::max(w,combinedWidth),h,GL_RGBA8);path.display.bind();
+    if(combinedWidth>w)glViewport(0,0,w,h);
     develop.use();tex(0,path.light.id);tex(1,path.blur[0].id);
     develop.f("optical",opt);develop.f("scatterNorm",norm>0?1.f/norm:0.f);
     develop.i("upscale",int(W!=w||H!=h));
