@@ -115,6 +115,20 @@ template<class T> GR_INLINE Camera<T> camera(T r, T a, T theta, T phi, bool rain
     return c;
 }
 
+// Avoid losing the hemisphere when a small observer latitude is
+// subtracted from pi/2 before conversion to a GPU parameter. At the
+// pole the analogous cancellation occurs in the sine. Keep the same
+// float tetrad construction and horizon convention on both devices.
+inline Camera<float> gpuCamera(double r,double a,double theta,bool rain){
+    auto c=camera(float(r),float(a),float(theta),0.f,rain);
+    if(std::abs(c.c)<.0001f){
+        double z=std::cos(theta);
+        c.c=std::abs(z)<=0x1p-53?0.f:float(z);
+    }
+    if(std::abs(c.s)<.0001f)c.s=float(std::sin(theta));
+    return c;
+}
+
 template<class T> struct Constants {
     T E, L, Q, K, m, b, du;
 };
@@ -227,6 +241,143 @@ template<class T> GR_INLINE Pos<T> sample(State<T> b, State<T> e, T h, T x) {
             hermite(b.q.y, e.q.y, h * b.v.y, h * e.v.y, x),
             hermite(b.q.z, e.q.z, h * b.v.z, h * e.v.z, x)};
 }
+// A thin layer in Kerr coordinates, with two faces at n_z = ±H(r)/r.
+// u=1/r and z=n_z are already integrated. The taper gives zero height
+// and slope at the finite outer edge. Continue the gap with a positive
+// radial distance outside the annulus, so an equator crossing in vacuum
+// cannot be mistaken for a photosphere.
+template<class T> GR_INLINE T smaller(T a, T b) { return a < b ? a : b; }
+
+template<class T> struct Surface {
+    T inner, outer, height;
+    GR_INLINE T taper(T u) const {
+        if (outer*u >= T(1)/T(.56)) return T(1);
+        T s = clip01((T(1)-T(1)/(outer*u))/T(.44));
+        return s*s*(T(3)-T(2)*s);
+    }
+    GR_INLINE T elevation(T u, T& slope) const {
+        if (outer*u <= T(1)) {
+            slope = height;
+            return height*(u-T(1)/outer);
+        }
+        const T v = root(inner*u), value = height*u*(T(1)-v);
+        slope = height*(T(1)-T(1.5)*v);
+        if (outer*u >= T(1)/T(.56)) return value;
+        const T x = T(1)/(outer*u);
+        const T s = clip01((T(1)-x)/T(.44)), t = s*s*(T(3)-T(2)*s);
+        slope = slope*t + height*(T(1)-v)*(T(6)/T(.44))*s*(T(1)-s)*x;
+        return value*t;
+    }
+    // Convex hull of the two Hermite cubics. The untapered elevation is
+    // concave, with its maximum at u = 4/(9 r_in). The taper is monotone.
+    GR_INLINE bool possible(const State<T>& b, const State<T>& e, T h) const {
+        const T k = h/T(3);
+        const T low = smaller(smaller(b.q.u,e.q.u),smaller(b.q.u+k*b.v.u,e.q.u-k*e.v.u));
+        const T high = larger(larger(b.q.u,e.q.u),larger(b.q.u+k*b.v.u,e.q.u-k*e.v.u));
+        if (high*outer < T(1) || low*inner > T(1)) return false;
+        const T hi = larger(larger(b.q.z,e.q.z),larger(b.q.z+k*b.v.z,e.q.z-k*e.v.z));
+        const T lo = smaller(smaller(b.q.z,e.q.z),smaller(b.q.z+k*b.v.z,e.q.z-k*e.v.z));
+        const T zMin = larger(lo,-hi);
+        if (zMin <= T(0)) return true;
+        if (zMin*inner > height*(T(4)/T(27)) + T(2.e-7)) return false;
+        const T peak = smaller(high,larger(low,(T(4)/T(9))/inner));
+        return zMin <= height*peak*(T(1)-root(inner*peak))*taper(high) + T(2.e-7);
+    }
+};
+
+template<class T> GR_INLINE T hermiteDerivative(T a, T b, T ha, T hb, T t) {
+    const T d = b-a;
+    return ha + t*(T(2)*(T(3)*d-T(2)*ha-hb)+T(3)*t*(ha+hb-T(2)*d));
+}
+template<class T> struct Gap {
+    T value, derivative;
+};
+template<class T> struct SurfaceStep {
+    const State<T>& b;
+    const State<T>& e;
+    T h;
+    Surface<T> disk;
+    GR_INLINE Gap<T> gap(T t,int side=0) const {
+        const T u = hermite(b.q.u,e.q.u,h*b.v.u,h*e.v.u,t);
+        const T z = hermite(b.q.z,e.q.z,h*b.v.z,h*e.v.z,t);
+        const T du = hermiteDerivative(b.q.u,e.q.u,h*b.v.u,h*e.v.u,t);
+        const T dz = hermiteDerivative(b.q.z,e.q.z,h*b.v.z,h*e.v.z,t);
+        T slope;
+        const T elevation = disk.elevation(u,slope);
+        // Use the correct one-sided derivative of |z| at a known
+        // mid-plane crossing, even if its interpolant rounds off-axis.
+        if (side) return {-elevation,T(side)*absval(dz)-slope*du};
+        return {absval(z)-elevation,(z<T(0)?-dz:dz)-slope*du};
+    }
+    GR_INLINE T rootIn(T lo,T hi,T left,T right,T sense) const {
+        // Safeguarded Newton interpolation of the actual surface. A
+        // secant of endpoint heights alone biases narrow images.
+        if (left==right) return hi;
+        T t = lo+(hi-lo)*left/(left-right);
+        constexpr T eps = std::is_same_v<T,float> ? T(1.e-6) : T(2.e-14);
+        for (int j=0; j<16; ++j) {
+            const auto q = gap(t);
+            if (absval(q.value) < eps*(absval(q.derivative)+T(1.e-6))) break;
+            if (sense*q.value > T(0)) lo=t;
+            else hi=t;
+            T next = q.derivative!=T(0) ? t-q.value/q.derivative : lo;
+            if (next==t && q.derivative!=T(0)) break;
+            if (!(next>lo && next<hi)) next=(lo+hi)*T(.5);
+            t=next;
+        }
+        return t;
+    }
+    GR_INLINE T intersect(T equator) const {
+        if (!disk.possible(b,e,h)) return T(-1);
+        T lo=0;
+        Gap<T> left = gap(T(0),b.q.z==T(0)?1:0);
+        // A camera embedded in the gas sees the first exit. An exterior
+        // camera sees the nearest of the two opaque faces.
+        const T sense = left.value < T(0) || (left.value==T(0) && left.derivative<T(0)) ? T(-1) : T(1);
+        // Split wide radial sweeps over the outer taper, and always test
+        // the equator itself. A step can pass through both faces.
+        const bool wide = absval(b.q.u-e.q.u)*disk.outer>T(.17) &&
+                          (b.q.u*disk.outer<T(1.8) || e.q.u*disk.outer<T(1.8));
+        const int n=wide?8:1;
+        int i=1;
+        for (int segment=0;segment<9 && i<=n;++segment) {
+            T hi = T(i)/T(n);
+            if (equator>lo && equator<hi) hi=equator;
+            else ++i;
+            auto right = gap(hi,hi==equator?-1:0);
+            if (sense*right.value <= T(0))
+                return rootIn(lo,hi,left.value,right.value,sense);
+            // A tangent can clip a face without changing sign between
+            // endpoints. Bracket the extremum of the signed clearance.
+            if (sense*left.derivative<T(0) && sense*right.derivative>T(0)) {
+                T a=lo, d=hi;
+                constexpr T eps = std::is_same_v<T,float> ? T(1.e-8) : T(1.e-15);
+                constexpr int probes = std::is_same_v<T,float> ? 13 : 28;
+                for (int j=0; j<probes; ++j) {
+                    const T m=(a+d)*T(.5);
+                    const auto q=gap(m);
+                    if (sense*q.value <= T(0))
+                        return rootIn(lo,m,left.value,q.value,sense);
+                    if (absval(q.value)<eps && j>=probes-2) return m;
+                    if (sense*q.derivative < T(0)) a=m;
+                    else d=m;
+                }
+            }
+            lo=hi; left=hi==equator ? gap(hi,1) : right;
+        }
+        return T(-1);
+    }
+};
+
+// Multiply -g_tt-2 Omega g_tphi-Omega² g_phiphi by (1+a u^(3/2))².
+// Writing the latitude term as a correction preserves the equatorial
+// result exactly and avoids subtracting large terms near a fast ISCO.
+template<class T> GR_INLINE T circularNorm(T u,T z,T a,T u32) {
+    const T z2=z*z, p=a*u32, aa=a*a*u*u;
+    return T(1)-T(3)*u+T(2)*p +
+        u*z2*(T(1)+aa-T(2)*(T(2)*p-aa+p*p*z2)/(T(1)+aa*z2));
+}
+
 template<class T> GR_INLINE T integrate(T d0, T dm, T d1, T h, T t) {
     const T q = T(2) * dm - T(0.5) * (T(3) * d0 + d1);
     const T c = (T(2) / T(3)) * (d0 - T(2) * dm + d1);
@@ -266,10 +417,12 @@ template<class T, class Recorder> GR_INLINE void record(
 
 // hAngle is the nominal angular step (radians), e.g. 0.10 for interaction
 // and 0.055 for inspection. Recording is compiled out of the fast path.
+// Optional photosphere is the half-height coefficient in M. Zero
+// retains the equatorial model, including the original crossing test.
 // For each accepted finite point, recorder(r,theta,phi,dt) gets KS values.
 template<class T, class Recorder = detail::Noop>
 GR_INLINE Hit<T> trace(const Camera<T>& c, Vec3<T> d, T inner, T outer,
-                       T hAngle, int maxSteps, Recorder recorder = {}) {
+                       T hAngle, int maxSteps, Recorder recorder = {}, T photosphere = T(0)) {
     using namespace detail;
     constexpr bool recordPath = !std::is_same_v<Recorder, Noop>;
     constexpr T skyRadius = T(100000);
@@ -289,6 +442,7 @@ GR_INLINE Hit<T> trace(const Camera<T>& c, Vec3<T> d, T inner, T outer,
     Rate<T> A{c.phi, -c.r};
     if (sign > T(0)) A = {c.phi - c.startShift.phi, c.r + c.startShift.time};
     const T maxH = hAngle * invroot(f.stiff);
+    const bool elevated = photosphere>T(0) && outer>inner && inner>T(0);
     bool reachedSky = false;
     for (int i = 0; i < maxSteps; ++i) {
         hit.steps = i + 1;
@@ -315,25 +469,39 @@ GR_INLINE Hit<T> trace(const Camera<T>& c, Vec3<T> d, T inner, T outer,
         const State<T>& e = kstep.end;
         const bool cross = (b.q.z > T(0) && e.q.z <= T(0)) ||
                            (b.q.z < T(0) && e.q.z >= T(0));
-        if (cross) {
-            const T x = crossing(b.q.z, e.q.z, h * b.v.z, h * e.v.z);
+        const T midplane = cross ? crossing(b.q.z,e.q.z,h*b.v.z,h*e.v.z) : T(-1);
+        T x = midplane;
+        if (elevated) {
+            const SurfaceStep<T> surface{b,e,h,{inner,outer,photosphere}};
+            x = surface.intersect(midplane);
+        }
+        if (cross && (x<T(0)||midplane<x)) {
+            const T uEq=hermite(b.q.u,e.q.u,h*b.v.u,h*e.v.u,midplane);
+            if (uEq>T(0) && uEq<c.horizonU) ++hit.order;
+        }
+        if (x>=T(0)) {
             const auto q = sample(b, e, h, x);
             if (q.u > T(0) && q.u < c.horizonU) {
-                const T r = T(1) / q.u;
+                T r = T(1) / q.u;
+                // At the inner and outer lips a valid rounded root can
+                // lie one ulp beyond the closed emitting annulus.
+                if (elevated) r=larger(inner,smaller(outer,r));
                 if (r >= inner && r <= outer) {
                     const T ut = T(1) + c.a * q.u * root(q.u);
-                    const T den = T(1) - T(3) * q.u + T(2) * c.a * q.u * root(q.u);
+                    const T den = elevated ? circularNorm(q.u,q.z,c.a,q.u*root(q.u)) :
+                        T(1) - T(3) * q.u + T(2) * c.a * q.u * root(q.u);
                     const T freq = k.E * ut - k.L * q.u * root(q.u);
                     if (den > T(0) && freq > T(0)) {
                         const auto w = ingoing(c, integrate(A, kstep, h, x), r, sign);
                         hit.kind = 1; hit.r = r; hit.g = root(den) / freq;
                         hit.phi = w.phi + angle(q.y, q.x); hit.dt = w.time;
-                        if constexpr (recordPath) recorder(
-                            r, T(1.57079632679489661923), hit.phi, hit.dt);
+                        if constexpr (recordPath) recorder(r,
+                            elevated ? angle(root(q.x*q.x+q.y*q.y),q.z) : T(1.57079632679489661923),
+                            hit.phi, hit.dt);
                         return hit;
                     }
                 }
-                ++hit.order;
+                if (cross && midplane>=x) ++hit.order;
             }
         }
         if (e.q.u >= c.horizonU && e.v.u >= T(0)) {

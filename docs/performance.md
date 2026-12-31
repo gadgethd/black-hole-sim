@@ -1,72 +1,67 @@
-# 4K profiling
+# 4K rendering and frame times
 
-The primary target is 3840 × 2160 at 60 Hz. These are observations on one Fedora 45 Wayland workstation with an NVIDIA GeForce RTX 4060 Ti (8 GB), driver 620.85.02 and CUDA 13.2, using the release build. No frame generation or prerecorded data enters these tests. Every Adaptive run here maintained its full primary pixel grid.
+Umbra 1.1 targets 3840 × 2160 at 60 Hz in Adaptive mode. These measurements are from a Fedora 45 Wayland desktop with an NVIDIA GeForce RTX 4060 Ti (8 GB), driver 620.85.02 and CUDA 13.2. Other systems and drivers will differ. The camera moves through newly integrated views. There is no frame generation.
 
-## With the display connected
+## On a 60 Hz display
 
-The fullscreen motion test presented 360 measured frames to a 3840 × 2160, 60 Hz display with vertical sync. The median frame was **16.64 ms**, p95 was **16.83 ms** and p99 was **17.31 ms**. Mean sampled GPU utilization was **46.1%** and peak reported application memory was **870 MiB**. The median primary CUDA pass took 3.79 ms and median primary lighting took 2.13 ms. This measured interval includes the swap call, synchronization and any compositor wait. Wayland applied its output scale before measurement began.
+The fullscreen flyby averaged **59.8 fps**, with a **16.65 ms** median and **16.96 ms** p95. All 1,008 frames used a 3840 × 2160 primary ray grid. Sampled GPU utilization averaged 73.8% and peaked at 87%. Peak application VRAM was 1,021 MiB. Median times for CUDA integration and GL lighting were 6.63 and 4.16 ms.
 
-## Offscreen throughput
+The display timing includes the presentation call, compositor waits and completion of the GPU work. Five frames exceeded 24 ms. In each, the blocking swap call took over 30 ms. That call includes waiting for queued GPU work and display synchronization, so its duration cannot be added to the kernel times. The slowest frame took 50.58 ms. The controller treats isolated late swaps separately from sustained high rendering costs. A second run can give different results, particularly with other applications on the desktop.
 
-The native desktop program also rendered to a framebuffer at the same output dimensions without waiting for a display. These rates describe rendering throughput. A 60 Hz monitor displays at most 60 distinct frames each second.
+## Rendering throughput
 
-| Workload | Frames | Mean ms | p50 ms | p95 ms | p99 ms | FPS | GPU mean | Peak app MiB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Adaptive, moving | 600 | 6.77 | 6.60 | 8.30 | 8.78 | 147.7 | 97.9% | 774 |
-| Adaptive, free fall with inset | 600 | 7.75 | 7.62 | 9.42 | 10.13 | 129.0 | 96.9% | 786 |
-| Adaptive, two half-width views | 600 | 6.88 | 6.81 | 8.24 | 8.80 | 145.4 | 97.6% | 712 |
-| Adaptive, fixed camera | 600 | 4.66 | 4.56 | 5.13 | 5.56 | 214.7 | 93.7% | 774 |
-| Native, moving | 420 | 6.22 | 5.99 | 7.98 | 8.47 | 160.8 | 98.7% | 774 |
-| Precision, moving | 120 | 56.92 | 56.09 | 68.15 | 71.91 | 17.6 | 99.9% | 1508 |
-| Precision, fixed camera | 240 | 12.85 | 12.79 | 13.72 | 14.01 | 77.8 | 99.2% | 1508 |
-| Portable GL, Adaptive, moving | 360 | 7.64 | 7.35 | 9.44 | 9.87 | 130.9 | — | — |
-| Portable GL, Native, moving | 360 | 6.41 | 6.19 | 7.88 | 8.14 | 155.9 | — | — |
+Only the first row includes presentation. The others use an offscreen framebuffer and run uncapped. **Min grid** is the smallest primary ray width as a fraction of the corresponding sensor width. A 100% grid means one primary ray per output pixel, plus any local refinement. Two half-width cameras each have a 1920 × 2160 sensor. The portable backend has no NVML counters.
 
-Select **Adaptive** for flight and **Precision** for stills. Precision traces a 7680 × 4320 primary grid for 4K on this card. It resolves the linear radiance before the camera response. Static views reuse the transfer map while the light source evolves. Fall uses an independent, cached OpenGL map for the telescope. When viewing both cameras side by side, the near and far sensors each cover 1920 × 2160 pixels. The CSV reports the primary sensor's dimensions.
+| Workload | Frames | Mean ms | p50 ms | p95 ms | p99 ms | FPS | Min grid | GPU mean | Peak app MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flyby · display | 1008 | 16.72 | 16.65 | 16.96 | 20.09 | 59.8 | 100% | 73.8% | 1021 |
+| Flyby | 1008 | 12.07 | 11.84 | 14.48 | 15.75 | 82.8 | 100% | 99.1% | 933 |
+| Moving camera | 600 | 11.47 | 11.24 | 13.57 | 14.58 | 87.2 | 100% | 99.2% | 933 |
+| Fixed camera, evolving gas | 600 | 11.47 | 11.33 | 12.59 | 13.40 | 87.2 | 100% | 99.4% | 1987 |
+| Pan, hold and return | 720 | 9.23 | 10.79 | 13.62 | 14.67 | 108.4 | 100% | 99.0% | 1987 |
+| Plunge with inset | 600 | 9.28 | 9.08 | 11.46 | 12.44 | 107.8 | 100% | 97.4% | 938 |
+| Plunge, two equal views | 600 | 9.09 | 8.99 | 10.66 | 11.46 | 110.0 | 100% | 96.7% | 863 |
+| Plunge, spin −0.998 | 540 | 11.99 | 11.19 | 16.22 | 16.94 | 83.4 | 85% | 98.7% | 938 |
+| Echoes, moving | 512 | 9.70 | 9.60 | 11.12 | 11.71 | 103.0 | 100% | 95.5% | 925 |
+| Echoes, fixed | 512 | 8.09 | 8.19 | 9.27 | 9.79 | 123.6 | 100% | 94.4% | 1028 |
+| Portable GL, moving | 360 | 12.80 | 12.70 | 14.80 | 17.45 | 78.1 | 95% | — | — |
+| Precision, moving | 120 | 96.69 | 96.17 | 109.14 | 112.50 | 10.3 | 200% | 100.0% | 1722 |
+| Precision, fixed | 240 | 11.62 | 11.52 | 12.77 | 13.20 | 86.0 | 200% | 98.8% | 1722 |
 
-### Orbital photometry
+The flyby benchmark samples the entire 84-second route in the specified frame count. For a real-time pass at 60 Hz, use 5,041 frames including the endpoint. The pan-and-hold sequence measures two complete cycles of motion and refinement. The spin −0.998 plunge tests particularly expensive paths near the horizon. The controller can lower resolution and local edge sampling in demanding views. Precision prioritizes fine integration and spatial resolution, so use Adaptive for flight.
 
-The [Echoes experiment](echoes.md) measures a full detector response for each camera geometry. The moving camera run includes GPU integration, angular binning, readback and convolution each frame. A stationary camera reuses the computed light curve during playback. The fixed-camera number excludes the initial calculation and the change to the finer grid after motion stops. Both use 512 frames in Adaptive mode at full 3840 × 2160 resolution.
+## Where the extra samples go
 
-| Camera | Mean ms | p95 ms | p99 ms | FPS | GPU mean | Peak app MiB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moving | 8.22 | 9.48 | 10.03 | 121.6 | 94.4% | 774 |
-| Fixed | 4.35 | 5.04 | 5.54 | 229.8 | 87.1% | 877 |
+- With a moving camera, Adaptive uses the current ray grid and selectively traces bundles of four subpixel rays at discontinuities and higher image orders. At reduced grid sizes it can disable this extra work.
+- When the camera rests, the source can keep evolving while the geometry stays cached. On CUDA, Explore refines edge bundles to as many as 64 rays and progressively integrates a second 7680 × 4320 map for disc samples at 4K. The full map adds about 506 MiB in RGBA32F. The renderer skips this allocation under memory pressure and can step down from four to two or one disc sample on sustained lighting overruns. It resolves subpixel light in linear radiance. A fully refined view never reuses the previous frame's colors.
+- The optically thin component uses a separate [volume integral](corona.md). The sky uses a [stellar footprint model](../assets/sky/README.md). Neither is evaluated four times in the Adaptive disc pass.
+- At 4K on this GPU, Precision traces a 7680 × 4320 primary grid across the whole image and resolves it to the sensor. The grid stays cached at a fixed view. The telescope and [Echoes detector](echoes.md) have their own sampling rules. Echoes reuses a computed light curve at fixed geometry. Moving it includes integration, binning, readback and convolution. In the fixed Echoes test one frame took 51.18 ms when the instrument switched to the refined detector after motion stopped.
 
-Use `--benchmark 512 --scenario echo-motion` for the moving camera or `--benchmark 512 --scenario echo` for fixed playback.
+## Measurement method
 
-### Near-extremal plunges
+The program uses 36 warmup frames and forces completion with `glFinish` at the end of each benchmark frame. With presentation enabled, five initial swaps let the compositor establish pixel density. The benchmark measures update, drawing, presentation when enabled and synchronization. Event draining, the explicit sensor poll before drawing and CSV output are outside the measured interval. Frame rate is the reciprocal of the mean frame time. Percentiles use the sorted sample at index `floor(p × (n − 1))`.
 
-An additional 540-frame stress run tested the smaller integration step used during the final phase of high-spin plunges. The grid stayed at full scale in all three cases. With a spin of −0.998, the original 0.112 step had two endpoint disagreements among the 32,400 sampled rays at the local guard. The [revised step](geodesics-research.md#full-resolution-checks) eliminated both on the test GPU. It adds work only for rapidly rotating holes near the end of the descent.
+CUDA events and OpenGL timer queries measure primary integration and lighting respectively. The GL-only renderer times both with queries. NVML polls every 12 benchmark frames. Utilization describes the entire GPU across its sampling window. Device memory includes other programs and the desktop. Process memory is NVML's attribution to Umbra. The CSV uses −1 for unavailable utilization and zero for unavailable memory. The `disc_samples` field counts the extra map's live sampling factor, separate from the primary grid and sparse refinement. A factor of one uses the primary map.
 
-| Adaptive at 3840 × 2160, offscreen | Mean ms | p95 ms | p99 ms | FPS | Peak app MiB |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| +0.998, inset | 8.23 | 12.56 | 13.23 | 121.5 | 786 |
-| −0.998, inset | 10.90 | 15.12 | 15.83 | 91.7 | 786 |
-| −0.998, side by side | 10.46 | 13.01 | 13.97 | 95.6 | 712 |
-
-Append `--spin -0.998` to the plunge benchmark below, set the count to 540 and add `--compare` for the side-by-side version.
-
-## Method
-
-Each run discards 36 warmup frames. The motion path changes radius, inclination and azimuth. The plunge sweeps through the local stop. The stationary case holds the camera still while advancing emission time. End-to-end timings include drawing the instruments, both cameras where applicable, and a GPU synchronization per frame. They exclude initialization, events, the periodic hardware sensor poll and file output. With presentation enabled, five initial buffer swaps let the compositor establish pixel density. Fractional differences from the refresh period can occur over a finite run.
-
-CUDA events and OpenGL timer queries measure primary integration and lighting respectively. The GL-only build times both with queries. The reported frame time includes the other GPU work and CPU overhead. On the NVIDIA path, NVML polls every 12 benchmark frames. GPU utilization covers the whole device and its sampling window can span multiple frames. Device memory includes other running applications and the desktop. The application value is NVML's process attribution. The portable renderer makes no vendor-specific utilization or memory estimate. The CSV uses −1 for unknown utilization and zero for unavailable memory values.
-
-A separate Nsight Systems capture of the moving Adaptive case, including warmup, recorded 396 launches of each CUDA kernel. Primary geodesics took 80.2% of CUDA kernel time (3.493 ms mean), selecting high-gradient bundles 14.0% (0.610 ms), and subpixel integration 5.8% (0.252 ms). Those percentages exclude OpenGL. Changing the size of a thread block had different effects for the two camera families. This build uses 16 × 8 for exterior views and 8 × 16 for plunge views.
+A separate Nsight Systems capture of a 360-frame flyby plus warmup recorded 396 launches of each CUDA kernel. Primary geodesics consumed 85.0% of CUDA kernel time (6.313 ms mean), bundle selection 8.0% (0.594 ms), and local integration 6.9% (0.515 ms). These percentages exclude OpenGL. The CUDA kernels use 8 × 16 thread blocks for the elevated surface and plunge cameras and 16 × 8 for thin exterior views.
 
 ## Reproduce
 
-Run from the source tree after a release build. Use the matching `--benchmark` count from the table to reproduce a particular row. The desktop can be busy and driver clocks vary, so results will differ between runs.
+Run from a release build. Pick the 4K display from `--list-displays` if automatic selection does not match the desired output. The benchmark takes over the selected screen only when `--present` is supplied. Press Escape to end a presentation test early.
 
 ```sh
 ./bin/umbra --list-displays
-./bin/umbra --benchmark 360 --present --fullscreen --quality adaptive --scenario motion --profile display.csv
-./bin/umbra --benchmark 600 --size 3840x2160 --quality adaptive --scenario motion --profile motion.csv
-./bin/umbra --benchmark 600 --size 3840x2160 --quality adaptive --scenario fall --profile plunge.csv
-./bin/umbra --benchmark 600 --size 3840x2160 --quality adaptive --compare --profile comparison.csv
-./bin/umbra --benchmark 240 --size 3840x2160 --quality precision --scenario stationary --profile still.csv
-./bin/umbra --benchmark 360 --size 3840x2160 --quality adaptive --scenario motion --portable --profile gl.csv
+./bin/umbra --benchmark 1008 --present --fullscreen --scenario flyby --profile display.csv
+./bin/umbra --benchmark 1008 --size 3840x2160 --scenario flyby --profile flyby.csv
+./bin/umbra --benchmark 600 --size 3840x2160 --scenario motion --profile motion.csv
+./bin/umbra --benchmark 600 --size 3840x2160 --scenario stationary --profile rest.csv
+./bin/umbra --benchmark 720 --size 3840x2160 --scenario transitions --profile stops.csv
+./bin/umbra --benchmark 600 --size 3840x2160 --scenario fall --profile plunge.csv
+./bin/umbra --benchmark 600 --size 3840x2160 --compare --profile dual.csv
+./bin/umbra --benchmark 540 --size 3840x2160 --scenario fall --spin -0.998 --profile stress.csv
+./bin/umbra --benchmark 512 --size 3840x2160 --scenario echo-motion --profile orbit.csv
+./bin/umbra --benchmark 512 --size 3840x2160 --scenario echo --profile still-orbit.csv
+./bin/umbra --benchmark 360 --size 3840x2160 --scenario motion --portable --profile gl.csv
+./bin/umbra --benchmark 120 --size 3840x2160 --scenario motion --quality precision --profile fine.csv
+./bin/umbra --benchmark 240 --size 3840x2160 --scenario stationary --quality precision --profile photo.csv
 ```
-
-**F3** shows the rolling on-screen measurements during normal interactive use. A fixed camera can say “Cached” while still producing new images. Moving the camera, changing the spin, changing the lens or changing an emitting boundary invalidates its path map. Azimuthal rotations use the spacetime's symmetry.

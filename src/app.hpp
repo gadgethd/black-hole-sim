@@ -1,5 +1,6 @@
 #pragma once
 #include "canvas.hpp"
+#include "flyby.hpp"
 #include "render.hpp"
 #include "orbit.hpp"
 #include "telescope.hpp"
@@ -34,7 +35,9 @@ struct Flight {
     View camera() const;
 };
 struct Readout {
-    double fps=0,frameMs=0,cost=0,ray=0,light=0;
+    double fps=0,frameMs=0,ray=0,light=0;
+    double window=0,cost=0;
+    int samples=0,late=0,over=0;
     float scale=1;
     int frames=0;
     std::deque<float> times;
@@ -61,6 +64,7 @@ struct App {
     Render renderer;
     Canvas ui;
     Scene sim,shown;
+    Flyby flyby;
     Flight fall;
     Readout read;
     Inspector lab;
@@ -69,6 +73,7 @@ struct App {
     Pane pane=Pane::None;
     Quality quality=Quality::Adaptive;
     bool running=true,paused=false,hud=true,autoOrbit=false,manual=false,grid=false,perf=false,critical=false,compare=false,proper=false;
+    bool captureReady=false, mobileCapture=false;
     bool vsync=true,follow=true,full=false,save=false,saveUi=false,hidden=false;
     int rate=5,speed=3;
     int width=0,height=0,mouseButton=0;
@@ -97,10 +102,11 @@ struct App {
     void preset(int n);
     void resetView();
     void togglePause();
+    void toggleFlyby(double start=0);
     void toggleFullscreen();
     void hint(Str message);
     void probe(Point p);
-    void setPane(Pane v){pane=pane==v?Pane::None:v;}
+    void setPane(Pane v){if(v==Pane::Parameters)flyby.active=false;pane=pane==v?Pane::None:v;}
     float railWidth()const;
     float reserved()const;
     float center() const{return (W-float(slide))*.5f;}

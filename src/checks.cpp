@@ -1,5 +1,6 @@
 #include "checks.hpp"
 #include "photometry.hpp"
+#include "corona.hpp"
 #include <cstdio>
 #include <iostream>
 #include <fstream>
@@ -49,8 +50,11 @@ void compare(const std::vector<RayValue>& data,const Scan& s,Errors& e,int gridC
         }else if((i%4)!=j%4)continue;
         ++e.n;
         auto d=f.sight(((2.*i+1)/s.width-1)*s.aspect+s.shiftX,(2.*j+1)/s.height-1+s.shiftY);
-        auto h=gr::trace(cam,{d.x,d.y,d.z},s.inner,s.outer,full?.009:.018,full?5000:2304);
-        if(kind!=h.kind||kind==3){++e.wrong;continue;}
+        auto h=gr::trace(cam,{d.x,d.y,d.z},s.inner,s.outer,full?.009:.018,full?5000:2304,{},double(s.photosphere));
+        if(kind!=h.kind||kind==3){
+            if(full&&e.wrong<3)std::cout<<"  Pixel ("<<i<<","<<j<<"), GPU class "<<kind<<", CPU class "<<h.kind<<"\n";
+            ++e.wrong;continue;
+        }
         ++e.hits[kind];
         double error=0;
         if(kind==2)error=std::sqrt(sq(v.x-h.sky.x)+sq(v.y-h.sky.y)+sq(v.z-h.sky.z));
@@ -149,7 +153,7 @@ void validateRadiance(Render& renderer){
     for(int i=0;i<w*h;i+=7){
         auto ray=endpoints[i];
         if(ray.w<=0||ray.x<s.inner+.05||ray.x>s.outer-.05)continue;
-        double t=clamp((1.-ray.x/s.outer)/.38,0.,1.);
+        double t=clamp((1.-ray.x/s.outer)/.23,0.,1.);
         double flux=disk::flux(ray.x,scene.spin)*t*t*(3-2*t);
         double temp=disk::temperature(flux,scene.mass,scene.edd,scene.spin);
         auto rgb=photometry::sample(ray.w*temp);
@@ -288,6 +292,102 @@ void validateDetector(Render& renderer){
     std::cout<<"Refined light curve, "<<count<<" subrays, worst cycle mean error "<<worst<<"\n";
     require(worst<.0003,"Emitter flux conservation");
 }
+// Test actual RGBA16F values after the GPU reductions, independent of
+// the turbulence strength chosen by the user.
+void validateMaterials(Render& renderer){
+    auto& texture=renderer.flow;
+    texture.bind();
+    std::vector<std::array<float,4>> strip(texture.w);
+    double worst=0.;
+    for(int y=0;y<texture.h;y+=67){
+        glReadPixels(0,y,texture.w,1,GL_RGBA,GL_FLOAT,strip.data());
+        double sum[4]{};
+        for(auto& sample:strip)for(int c=0;c<4;++c){
+            require(std::isfinite(sample[c])&&sample[c]>=0.,"Invalid plasma map");
+            sum[c]+=sample[c];
+        }
+        for(double value:sum)worst=std::max(worst,std::abs(value/texture.w-1.));
+    }
+    ensureGL("Checking annular flux");
+    std::cout<<"Turbulence, worst annular mean error "<<worst<<"\n";
+    require(worst<.001,"Incorrect annular luminosity");
+}
+
+void validateVolume(Render& render){
+    int n=0;double maximum=0,rms=0;
+    Target target;
+    for(int index:{0,4,6}){
+        Scene scene=presetScene(index);
+        constexpr int w=96,h=54;
+        auto scan=render.prepare(scene,w,h,1,Quality::Settled);
+        render.integrateVolume(scan,scene.outer,target);
+        std::vector<std::array<float,2>> layers(w*h);
+        glReadPixels(0,0,w,h,GL_RG,GL_FLOAT,layers.data());
+        ensureGL("Checking plasma integral");
+        auto f=scene.view.axes();
+        auto c=gr::camera(scene.view.r,scene.spin,scene.view.theta,0.,false);
+        for(const auto& m:layers)
+            require(std::isfinite(m[0]+m[1])&&m[0]>=0&&m[1]>=0,"Invalid plasma integral");
+        for(int y=5;y<h;y+=10)for(int x=9;x<w;x+=18){
+            V d=f.sight(((2.*x+1)/w-1)*scan.aspect,(2.*y+1)/h-1);
+            auto m=corona::moments(c,{d.x,d.y,d.z},scan.inner,scan.outer,scan.photosphere,scene.outer);
+            for(int k=0;k<2;++k){
+                const double error=std::abs(layers[y*w+x][k]-m[k])/(.01+m[k]);
+                if(error>.005)std::cout<<"Volume ray "<<index<<" at "<<x<<","<<y<<" gpu="<<layers[y*w+x][k]<<" reference="<<m[k]<<"\n";
+                rms+=error*error;maximum=std::max(maximum,error);n++;
+            }
+        }
+    }
+    std::cout<<"Optically thin emission, "<<n<<" moments. Worst normalized error "
+             <<maximum<<", RMS "<<std::sqrt(rms/n)<<"\n";
+    require(maximum<.01,"Optically thin transfer");
+}
+
+void validateRefinement(Render& r){
+    if(!r.cuda)return;
+    // Staged and immediate maps must agree even when the four-ray
+    // bundles are expanded in place. Deliberately use odd dimensions.
+    const int w=323,h=183;
+    auto scene=presetScene(0);
+    auto s=r.prepare(scene,w,h,1,Quality::Adaptive);
+    s.improve=true;
+    auto read=[&]{
+        std::vector<RayValue> pixels(w*h);
+        r.primary.light.bind();glReadPixels(0,0,w,h,GL_RGBA,GL_FLOAT,pixels.data());
+        ensureGL("Checking progressive transfers");
+        return pixels;
+    };
+    r.primary.valid=false;
+    for(int i=0;i<Render::edgeBatches+3;++i)r.render(scene,s,w,h);
+    auto phased=read();
+    int samples=r.stats.samples;
+    require(r.edgePhase==Render::edgeBatches,"Unfinished edge queue");
+    const double initial=scene.time;
+    scene.time+=1.5;scene.view.phi+=.05;
+    auto shifted=r.prepare(scene,w,h,1,Quality::Adaptive);
+    shifted.improve=true;
+    r.render(scene,shifted,w,h);
+    require(!r.stats.traced,"Axisymmetric transfer reuse");
+    auto evolved=read();
+    scene.time=initial;scene.view.phi-=.05;
+    scene.view.theta+=.02;
+    auto changed=r.prepare(scene,w,h,1,Quality::Adaptive);
+    changed.improve=true;
+    r.render(scene,changed,w,h);
+    require(r.stats.traced&&r.stats.samples==1&&r.edgePhase==0&&r.fineRows==0,"Obsolete subpixel paths");
+    scene.view=s.view;s.complete=true;
+    r.render(scene,s,w,h);
+    auto together=read();
+    double worst=0,diff=0;
+    for(size_t i=0;i<phased.size();++i){
+        auto a=phased[i],b=together[i];
+        worst=std::max(worst,double(std::abs(a.x-b.x)+std::abs(a.y-b.y)+std::abs(a.z-b.z)));
+        diff+=std::abs(a.y-evolved[i].y);
+    }
+    std::cout<<"Progressive cache "<<samples<<"x, worst linear difference "<<worst<<", mean change in Y "<<diff/(w*h)<<"\n";
+    if(samples==r.stats.samples)require(worst<.01,"In-place subray expansion");
+    require(diff/(w*h)>.005,"Animated radiance froze during refinement");
+}
 double now(){return double(SDL_GetPerformanceCounter())/SDL_GetPerformanceFrequency();}
 }
 void validate(App& app){
@@ -318,8 +418,11 @@ void validate(App& app){
         require(!e.nonfinite&&e.wrong<=e.n/1000&&e.large<=e.n/500&&e.exhausted<=3,"GPU endpoint disagreement");
         require(e.hits[0]>200&&e.hits[1]>200&&e.hits[2]>200,"No dynamic range in transfer map");
     }
+    validateMaterials(render);
+    validateVolume(render);
     validateRadiance(render);
     validateDetector(render);
+    validateRefinement(render);
     app.sim=before;
     app.update(0,true);app.draw();
     auto& target=render.primary.display;
@@ -334,14 +437,19 @@ void validate(App& app){
     std::cout<<"Framebuffer validation passed, "<<bright<<" bright and "<<dark<<" dark pixels.\n";
 }
 void validate4K(App& a){
-    constexpr int width=3840,height=2160,cases=12;
+    constexpr int width=3840,height=2160,cases=15;
     auto& render=a.renderer;
     for(bool cuda:{false,true}){
         if(cuda&&!render.cuda)continue;
         const char* backend=cuda?"CUDA":"GL 4.1";
         int total=0,wrong=0,large=0;
         for(int i=0;i<cases;i++){
-            auto scene=validationScene(i);
+            auto scene=validationScene(i<12?i:2);
+            if(i>=12){
+                scene=presetScene(i==12?0:i==13?3:4);
+                if(i==13)scene.view.theta=89.9*rad;
+                if(i==14)scene.edd=.3;
+            }
             auto scan=render.prepare(scene,width,height,1,Quality::Adaptive);
             scan.refine=0; // Inspect the actual primary rays before averaging.
             Errors e;
@@ -393,8 +501,11 @@ void verifyControls(App& a){
     require(a.pane==Pane::Parameters,"Parameter button");
     click(a.W-110,178+29);require(a.sim.spin==0.,"Schwarzschild selector");
     click(a.W-160,318);require(a.sim.spin!=0.,"Spin slider");
+    click(a.W-155,738);require(a.active.photosphere>0.,"Pressure height slider");
+    click(a.W-150,777);require(a.shown.corona>0.,"Corona slider");
     key(SDL_SCANCODE_ESCAPE);
     click(a.W*.5f-6,46);require(a.mode==Mode::Fall,"Fall tab");
+    require(a.shown.corona==0.&&a.active.photosphere==0.,"Equatorial plunge");
     click(a.W*.73f,a.H-51);require(a.paused&&a.fall.progress>.68&&a.fall.distant.valid,"Plunge scrub and synchronization");
     click(75,130);require(a.sim.mass==10,"Mass selection");
     click(a.W-195,226);
@@ -490,6 +601,23 @@ void verifyControls(App& a){
     a.move({1.,.2,.3},.25);step();require(a.sim.view.r<40,"Free flight translation");
     key(SDL_SCANCODE_R);require(a.sim.view.r==40,"Recenter");
     a.preset(0);
+    key(SDL_SCANCODE_J);require(a.flyby.active&&!a.paused,"Begin flyby");
+    key(SDL_SCANCODE_SPACE);require(a.paused&&a.flyby.active,"Pause flyby");
+    key(SDL_SCANCODE_O);require(!a.flyby.active&&a.autoOrbit,"Switch to axial orbit");
+    a.preset(0);
+    // Keep the full grid through isolated late presentation. A burst of
+    // expensive geodesics should lower it, then recover at lighter views.
+    Readout cadence;
+    RenderStats frame{};
+    frame.traced=true;frame.traceMs=7;frame.shadeMs=4;
+    for(int i=0;i<90;++i)cadence.tick(i%29==14?.049:1./60.,frame,Quality::Adaptive,true);
+    require(cadence.scale==1.f,"Single missed swap reduced ray resolution");
+    frame.traceMs=13;
+    for(int i=0;i<12;i++)cadence.tick(.018,frame,Quality::Adaptive,true);
+    require(cadence.scale<1.f,"Adaptive resolution did not react to GPU cost");
+    frame.traceMs=5;
+    for(int i=0;i<90;i++)cadence.tick(1./60.,frame,Quality::Adaptive,true);
+    require(cadence.scale==1.f,"Ray resolution did not recover");
     std::cout<<"Interaction tests passed.\n";
 }
 void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
@@ -497,6 +625,7 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
     int utilSamples=0,peakDevice=0,peakApp=0,peakUtil=0;
     double util=0,minScale=100,avgScale=0;
     const bool fall=name=="fall",idle=name=="stationary"||name=="echo";
+    const bool transitions=name=="transitions";
     const bool emitter=name=="echo"||name=="echo-motion";
     a.setMode(fall?Mode::Fall:emitter?Mode::Lab:Mode::Explore);a.paused=true;
     if(emitter){
@@ -504,13 +633,14 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
         a.sim.disk=true;
     }
     auto base=a.sim;
+    Flyby path{true,0,base.view};
     std::ofstream csv;
     if(!file.empty()){
         if(!file.parent_path().empty())fs::create_directories(file.parent_path());
         csv.open(file);if(!csv)throw std::runtime_error("Cannot open profile file.");
-        csv<<"frame,width,height,ray_width,ray_height,frame_ms,integrator_ms,lighting_ms,gpu_percent,device_used_MiB,process_MiB,power_W,temperature_C\n";
+        csv<<"frame,width,height,ray_width,ray_height,frame_ms,integrator_ms,lighting_ms,gpu_percent,device_used_MiB,process_MiB,power_W,temperature_C,disc_samples,refinement,swap_ms\n";
     }
-    double prev=0,elapsed=0;
+    double prev=0,elapsed=0;int maxTaps=1,n4=0;
     constexpr int warm=36;
     for(int i=-warm;i<n;i++){
         SDL_Event ev;
@@ -531,18 +661,40 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
         double start=now();
         double t=std::max(0,i)/double(std::max(1,n-1));
         a.sim.time=emitter?t*orbit::period(clamp(a.lab.emitter,orbit::isco(base.spin),base.outer),base.spin):i*.1;
-        if(fall)a.fall.seek(t*fallLimit);
+        if(!fall&&!emitter&&base.shutter==0)a.sim.shutter=.04;
+        bool moving=!idle;
+        if(name=="flyby"){
+            const double clock=t*Flyby::period;
+            a.sim.view=path.at(clock);
+            a.sim.time=base.time+4.*clock;
+            if(base.shutter==0)a.sim.shutter=4./150.;
+        }
+        else if(transitions){
+            // Pan, hold long enough to complete the subpixel grid, then
+            // depart in the opposite direction. No discontinuous camera cut.
+            int tick=std::max(i,0)%360;
+            moving=tick%180<60;
+            double u=std::min(1.,(tick%180)/59.);
+            double arc=tick<180?u:1.-u;
+            a.sim.view.theta=(86.6-21.*arc)*rad;
+            a.sim.view.r=base.view.r-8.*arc;
+            a.sim.view.phi=arc*.4;
+        }else if(fall)a.fall.seek(t*fallLimit);
         else if(!idle){
             a.sim.view.theta=(76+12*std::cos(t*2*pi))*rad;
             a.sim.view.r=base.view.r+6*std::sin(t*2*pi);
             a.sim.view.phi=t*1.8;
         }
-        if(!idle)a.lastMove=a.total;
+        if(moving)a.lastMove=a.total;
         a.update(prev*.001,true);
-        if(!idle)a.renderer.primary.valid=false;
+        if(moving)a.renderer.primary.valid=false;
         a.draw();
+        double swapMs=0;
         if(present){
-            a.renderer.present();SDL_GL_SwapWindow(a.window);
+            a.renderer.present();
+            double beginSwap=now();
+            if(!SDL_GL_SwapWindow(a.window))throw std::runtime_error(SDL_GetError());
+            swapMs=1000.*(now()-beginSwap);
         }
         glFinish();a.renderer.measure(true);
         double end=now();prev=1000.*(end-start);
@@ -551,13 +703,13 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
         const auto& s=a.renderer.stats;
         const auto& card=a.renderer.hw;
         double trace=s.traced?s.traceMs:0.;
-        wall.push_back(prev);kernel.push_back(trace);shading.push_back(s.shadeMs);
+        maxTaps=std::max(maxTaps,s.samples);n4+=s.samples==4;wall.push_back(prev);kernel.push_back(trace);shading.push_back(s.shadeMs);
         double ratio=double(s.w)/a.localWidth();
         minScale=std::min(minScale,ratio);avgScale+=ratio;
         if(i%12==0&&card.gpu>=0){++utilSamples;util+=card.gpu;peakUtil=std::max(peakUtil,card.gpu);}
         peakDevice=std::max(peakDevice,card.used);peakApp=std::max(peakApp,card.appUsed);
         if(csv)csv<<i<<','<<a.width<<','<<a.height<<','<<s.w<<','<<s.h<<','<<prev<<','<<trace<<','<<s.shadeMs
-              <<','<<card.gpu<<','<<card.used<<','<<card.appUsed<<','<<card.watts<<','<<card.temp<<'\n';
+              <<','<<card.gpu<<','<<card.used<<','<<card.appUsed<<','<<card.watts<<','<<card.temp<<','<<s.samples<<','<<s.progress<<','<<swapMs<<'\n';
     }
     auto pct=[](std::vector<double>& v,double q){std::sort(v.begin(),v.end());return v[size_t((v.size()-1)*q)];};
     std::cout<<std::fixed<<std::setprecision(3)<<"Benchmark "<<name<<" / "<<(present?"display":"offscreen")
@@ -566,6 +718,7 @@ void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
         <<" ms   p99 "<<pct(wall,.99)<<" ms\n"
         <<"Integration p50 "<<pct(kernel,.5)<<" ms  Lighting p50 "<<pct(shading,.5)
         <<" ms   Ray scale min/mean "<<minScale<<" / "<<avgScale/n<<"\n";
+    std::cout<<"Disc taps "<<maxTaps<<", 4x frames "<<n4<<"\n";
     if(utilSamples)std::cout<<"GPU load mean "<<util/utilSamples<<"% peak "<<peakUtil<<"%   VRAM peak "
         <<peakDevice<<" MiB device, "<<peakApp<<" MiB process\n";
     std::cout.flush();

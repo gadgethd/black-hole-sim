@@ -83,7 +83,7 @@ struct Program {
             if(!defines.empty())src.insert(src.find('\n')+1,defines+"\n");
             // GLSL 4.10 lacks a native include directive. Expand only the
             // shared shader modules shipped alongside this executable.
-            for(const char* module:{"color.glsl","geodesic.frag","quadrature.glsl"}){
+            for(const char* module:{"sky.glsl","color.glsl","geodesic.frag","quadrature.glsl","corona.glsl"}){
                 std::string token=std::string("#include \"")+module+"\"";
                 auto at=src.find(token);
                 if(at!=std::string::npos){
@@ -129,16 +129,23 @@ struct Target {
         id=fb=w=h=0;
     }
     void size(int width,int height,int fmt=GL_RGBA16F,GLint filter=GL_LINEAR){
-        if(w==width && h==height && id)return;
+        if(!reserve(width,height,fmt,filter))throw std::runtime_error("Insufficient GPU memory for framebuffer.");
+    }
+    bool reserve(int width,int height,int fmt,GLint filter){
+        if(w==width && h==height && id)return true;
         clear();
         w=width;h=height;
         glGenTextures(1,&id);tex(0,id);
         params(GL_TEXTURE_2D,filter);
         glTexImage2D(GL_TEXTURE_2D,0,fmt,w,h,0,GL_RGBA,GL_FLOAT,nullptr);
+        GLenum error=glGetError();
+        if(error==GL_OUT_OF_MEMORY){clear();return false;}
+        if(error!=GL_NO_ERROR)throw std::runtime_error("OpenGL texture allocation failed ("+std::to_string(error)+").");
         glGenFramebuffers(1,&fb);glBindFramebuffer(GL_FRAMEBUFFER,fb);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,id,0);
         if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("Unsupported framebuffer format.");
+        return true;
     }
     void bind() const {glBindFramebuffer(GL_FRAMEBUFFER,fb);glViewport(0,0,w,h);}
 };

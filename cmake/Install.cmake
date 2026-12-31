@@ -64,7 +64,7 @@ endfunction()
 
 file(GLOB _umbra_resources RELATIVE "${PROJECT_SOURCE_DIR}" CONFIGURE_DEPENDS
     shaders/*.vert shaders/*.frag shaders/*.glsl assets/fonts/*.ttf assets/fonts/*.otf
-    assets/fonts/*LICENSE* assets/sky/gaia_?.rgb9e5 assets/sky/checksums.sha256
+    assets/fonts/*LICENSE* assets/sky/gaia_?.rgb9e5 assets/sky/hiptyc.bin assets/sky/checksums.sha256
     assets/sky/README.md assets/umbra.png docs/*.md screenshots/*.jpg
     scripts/README.md README.md LICENSE LICENSE.md)
 foreach(_resource IN LISTS _umbra_resources)

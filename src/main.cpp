@@ -12,7 +12,7 @@
 namespace umbra {
 namespace {
 struct Options {
-    bool windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,critical=false,compare=false,proper=false,stats=false,paused=false;
+    bool moving=false,windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,critical=false,compare=false,proper=false,stats=false,paused=false;
     bool validate=false,fullGrid=false,test=false,list=false,present=false,noVsync=false,scenarioSet=false;
     int w=0,h=0,frames=0,benchmark=0,display=-1,preset=0;
     Mode mode=Mode::Explore;
@@ -20,8 +20,9 @@ struct Options {
     Instrument tool=Instrument::Ray;
     Pane pane=Pane::None;
     Layer layer=Layer::Thermal;
-    double progress=0,mass=-1,spin=-2,cameraR=-1,theta=-1,phi=0,fov=0,roll=360,yaw=0,time=0,outer=0,sky=-1,exposure=0;
+    double progress=0,mass=-1,spin=-2,cameraR=-1,theta=-1,phi=361,fov=0,roll=360,yaw=0,time=0,outer=0,sky=-1,exposure=-10;
     fs::path capture,profile,gallery,track,lightCurve,trajectory;
+    double height=-1,edd=-1,turbulence=-1,scatter=-1,palette=-1,corona=-1,shutter=0,flyby=-1;
     double emitter=8,rayX=-.31,rayY=.49;
     Str scenario="motion";
 };
@@ -32,13 +33,14 @@ void usage(){
         [--portable] [--no-vsync] [--quality adaptive|native|precision]
         [--mode explore|fall|lab] [--progress 0..1] [--compare] [--proper-clock]
         [--lab ray|orbit|time|echo] [--ray X Y] [--ray-csv FILE] [--emitter M] [--echo-csv FILE]
-        [--preset 0..5] [--mass SOLAR] [--spin -0.998..0.998] [--radius M]
+        [--preset 0..8] [--mass SOLAR] [--spin -0.998..0.998] [--radius M]
         [--theta DEG] [--phi DEG] [--roll DEG] [--fov DEG] [--yaw DEG]
         [--time M] [--outer M] [--no-disc] [--sky GAIN] [--ev STOPS]
-        [--layer thermal|shift|temperature|order|delay|visible] [--critical] [--stats] [--paused]
-        [--capture IMAGE.png] [--clean] [--frames N] [--list-displays]
+        [--corona 0..2] [--height 0..2] [--edd 0.001..0.30] [--turbulence 0..2] [--scatter 0..1] [--palette 2300..9000]
+        [--flyby SEC] [--shutter M] [--layer thermal|shift|temperature|order|delay|visible] [--critical] [--stats] [--paused]
+        [--capture IMAGE.png] [--moving-capture] [--clean] [--frames N] [--list-displays]
         [--validate] [--validate-4k] [--test-controls] [--gallery DIRECTORY] [--fall-csv FILE]
-        [--benchmark N] [--scenario motion|stationary|fall|echo|echo-motion] [--profile FILE.csv]
+        [--benchmark N] [--scenario motion|stationary|transitions|flyby|fall|echo|echo-motion] [--profile FILE.csv]
         [--present]
 
 Controls are available in the app with F1. A capture or benchmark creates a
@@ -76,6 +78,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--windowed")o.windowed=true;
         else if(arg=="--fullscreen")o.forceFull=true;
         else if(arg=="--portable")o.portable=true;
+        else if(arg=="--moving-capture")o.moving=true;
         else if(arg=="--clean")o.noHud=true;
         else if(arg=="--no-disc")o.noDisk=true;
         else if(arg=="--paused")o.paused=true;
@@ -117,13 +120,13 @@ Options parse(int argc,char** argv){
         else if(arg=="--scenario"){
             o.scenarioSet=true;o.scenario=next();
             if(o.scenario!="fall"&&o.scenario!="motion"&&o.scenario!="stationary"&&
-               o.scenario!="echo"&&o.scenario!="echo-motion")throw std::runtime_error("Unknown benchmark scenario.");
+               o.scenario!="echo"&&o.scenario!="echo-motion"&&o.scenario!="transitions"&&o.scenario!="flyby")throw std::runtime_error("Unknown benchmark scenario.");
         }
         else if(arg=="--profile")o.profile=fs::u8path(next());
         else if(arg=="--fall-csv")o.track=fs::u8path(next());
         else if(arg=="--capture")o.capture=fs::u8path(next());
         else if(arg=="--gallery")o.gallery=fs::u8path(next());
-        else if(arg=="--preset")o.preset=integer(0,5);
+        else if(arg=="--preset")o.preset=integer(0,8);
         else if(arg=="--mass")o.mass=number(3,1e10);
         else if(arg=="--spin")o.spin=number(-.998,.998);
         else if(arg=="--progress")o.progress=number(0,1);
@@ -135,6 +138,14 @@ Options parse(int argc,char** argv){
         else if(arg=="--fov")o.fov=number(6,245);
         else if(arg=="--time")o.time=number(-1e6,1e6);
         else if(arg=="--outer")o.outer=number(12,100);
+        else if(arg=="--flyby")o.flyby=number(0,1.e6);
+        else if(arg=="--shutter")o.shutter=number(0,1);
+        else if(arg=="--corona")o.corona=number(0,2);
+        else if(arg=="--height")o.height=number(0,2);
+        else if(arg=="--edd")o.edd=number(.001,.3);
+        else if(arg=="--turbulence")o.turbulence=number(0,2);
+        else if(arg=="--scatter")o.scatter=number(0,1);
+        else if(arg=="--palette")o.palette=number(2300,9000);
         else if(arg=="--sky")o.sky=number(0,5);
         else if(arg=="--ev")o.exposure=number(-6,4);
         else throw std::runtime_error("Unknown argument "+arg);
@@ -178,7 +189,7 @@ struct Platform {
     bool full=false;
     SDL_DisplayID screen=0;
     void init(const Options& o,bool hidden){
-        SDL_SetAppMetadata("Umbra","1.0","app.umbra.black-hole-sim");
+        SDL_SetAppMetadata("Umbra","1.1.0","app.umbra.black-hole-sim");
         if(!SDL_Init(SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
         int n=0;auto displays=SDL_GetDisplays(&n);screen=SDL_GetPrimaryDisplay();bool native4K=false;
         if(!displays||!n)throw std::runtime_error("No connected display.");
@@ -240,27 +251,40 @@ struct Platform {
 void apply(App& a,const Options& o){
     a.preset(o.preset);
     auto& s=a.sim;
+    // Keep published detector coordinates reproducible. All explicit
+    // camera and system overrides below still take precedence.
+    if(o.mode==Mode::Lab&&!o.preset){s.view=View{};s.outer=26.5;}
     if(o.mass>0)s.mass=o.mass;
     if(o.spin>-2)s.spin=o.spin;
     if(o.outer>0)s.outer=o.outer;
     if(o.cameraR>0)s.view.r=o.cameraR;
     if(o.theta>=0)s.view.theta=clamp(o.theta*rad,.002,pi-.002);
-    if(o.noDisk)s.disk=false;
-    s.view.phi=o.phi*rad;
+    if(o.noDisk){s.disk=false;s.corona=0;}
+    if(o.phi<=360)s.view.phi=o.phi*rad;
     if(o.sky>=0)s.sky=o.sky;
-    s.time=o.time;s.exposure=o.exposure;
+    if(o.corona>=0)s.corona=o.corona;
+    if(o.height>=0)s.heightScale=o.height;
+    if(o.edd>0)s.edd=o.edd;
+    if(o.turbulence>=0)s.turbulence=o.turbulence;
+    if(o.scatter>=0)s.optics=o.scatter;
+    if(o.palette>0)s.paletteK=o.palette;
+    s.time=o.time;s.shutter=o.shutter;
+    if(o.exposure>=-6)s.exposure=o.exposure;
+    else if(o.mode!=Mode::Explore)s.exposure=0;
     a.setMode(o.mode);
     if(o.mode==Mode::Fall){a.fall=Flight(s.spin);a.fall.seek(o.progress);}
     auto& view=o.mode==Mode::Fall?a.fall.look:s.view;
     if(o.fov>0){view.fov=(o.mode==Mode::Fall?clamp(o.fov,34.,245.):std::min(125.,o.fov))*rad;a.fall.autoLens=false;}
     view.yaw=o.yaw*rad;
     if(o.roll<360)view.roll=o.roll*rad;
+    if(o.flyby>=0)a.toggleFlyby(o.flyby);
     s.layer=o.layer;a.lab.tab=o.tool;a.quality=o.quality;
     a.lab.x=o.rayX;a.lab.y=o.rayY;a.lab.emitter=o.emitter;
     a.hud=!o.noHud;a.perf=o.stats;a.critical=o.critical;a.compare=o.compare;a.proper=o.proper;a.paused=o.paused;a.pane=o.pane;
     a.lastMove=-1;a.toastEnd=0;
 }
 void gallery(App& a,const fs::path& path){
+    a.captureReady=true;
     auto take=[&](Str name){
         a.update(0,true);a.draw();
         savePNG(path/(name+".png"),a.renderer.primary.display);
@@ -325,7 +349,10 @@ int run(int argc,char** argv){
     apply(app,o);
     if(o.benchmark)benchmark(app,o.benchmark,o.scenario,!hidden,o.profile);
     if(!o.capture.empty()||!o.lightCurve.empty()||!o.trajectory.empty()){
+        app.captureReady=true;app.mobileCapture=o.moving;
         app.update(0,true);app.draw();
+        std::cout<<"Traced "<<app.active.width<<" x "<<app.active.height<<", step "<<app.active.step
+                 <<", edge divisions "<<app.active.refine<<", disc taps "<<app.renderer.stats.samples<<"\n";
         if(!hidden){app.renderer.present();SDL_GL_SwapWindow(platform.w);}
         if(!o.lightCurve.empty())writeEchoCSV(o.lightCurve,app.shown,app.active,app.renderer);
         if(!o.trajectory.empty())writePhotonCSV(o.trajectory,app.shown,app.lab.x,app.lab.y);

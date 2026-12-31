@@ -207,7 +207,7 @@ void App::rayPlot(Rect b){
     setting(x,y+196,w,"Carter constant  Q",fmt("%.4f M²",hit.Q));
     if(hit.kind==1){
         double t=disk::temperature(disk::flux(hit.r,sim.spin),sim.mass,sim.edd,sim.spin);
-        setting(x,y+223,w,"Mean disc temperature",scientific(t,3)+" K",warm);
+        setting(x,y+223,w,"Page–Thorne T",scientific(t,3)+" K",warm);
     }
     ui.line(x,y+245,x+w,y+245,.9f,line);
     switcher({x,y+248,w,34},"Neighboring rays",lab.fan,[this]{lab.fan=!lab.fan;});

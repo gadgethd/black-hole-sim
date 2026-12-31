@@ -14,6 +14,10 @@ uniform samplerBuffer transfer;
 uniform sampler2D transfer;
 #endif
 uniform sampler2D skymap;
+#ifdef UMBRA_SURFACE
+uniform sampler2D fine;
+uniform int taps;
+#endif
 uniform sampler2D flow;
 uniform sampler1D flux;
 uniform sampler1D planck;
@@ -21,8 +25,9 @@ uniform sampler1D visibleLut;
 uniform float visibleGain;
 uniform int width, height, layer;
 uniform float epochOffset;
+uniform vec2 exposureWindow; // duration in M, camera azimuth rate
 uniform float spin, inner, outer, invDx, peakQ, peakT, tNow, phiCamera;
-uniform float turbulence, skyGain, diskGain, tempScale;
+uniform float turbulence, skyGain, diskGain, tempScale, paletteK;
 uniform vec4 emitter;   // centre radius, rate, current phase relative to the camera, width
 uniform vec2 backdrop;  // disc multiplier and Gaussian truncation radius
 const float pi=3.14159265358979323846;
@@ -38,69 +43,82 @@ vec3 photopic(float kelvin){
     float x=clamp(log2(kelvin/400.)/log2(1.e10/400.),0.,1.);
     return max(textureLod(visibleLut,(x*8191.+.5)/8192.,0.).rgb,vec3(0.));
 }
-vec2 galaxy(vec3 d){
-    // Galactic north is not aligned with the spin axis. At infinity KS
-    // azimuth is ordinary Cartesian azimuth. Unwrap across the seam.
-    d.xy=rot(phiCamera-2.78)*d.xy;
-    d.yz=rot(-.49)*d.yz;
-    d.xz=rot(.28)*d.xz;
-    return vec2(.5-atan(d.y,d.x)/tau,.5-asin(clamp(d.z,-1.,1.))/pi);
-}
-vec3 skyLight(vec3 d,float g,vec4 hx,vec4 hy){
-    vec2 st=galaxy(d);
-    vec2 dx=hx.w<0.?galaxy(hx.xyz)-st:vec2(.00075,0.);
-    vec2 dy=hy.w<0.?galaxy(hy.xyz)-st:vec2(0.,.00075);
-    dx.x-=round(dx.x);dy.x-=round(dy.x);
-    vec3 stars=textureGrad(skymap,st,dx,dy).rgb;
-    if(layer==5)return min(stars*skyGain*photopic(6100.*g)/photopic(6100.),vec3(2000.));
-    stars*=vec3(.83,.94,1.22);
-    // The atlas is broadband RGB. Approximate stellar colour change by
-    // the B_nu shift of a representative photosphere, conserving g^4.
-    vec3 tint=illuminant(6100.*g)/illuminant(6100.);
-    return min(stars*tint*skyGain*pow4(min(12.,g)),vec3(2000.));
-}
-vec2 grad(vec2 x){
-    x.x-=round(x.x);
-    return x;
+#include "sky.glsl"
+// Match the angular covariance of source-plane advection during an
+// exposure. Stretch the gradient perpendicular to d(log r) so neither
+// its radial variance nor the radial-angular covariance is changed.
+vec2 expose(vec2 da,vec2 normal,float delta){
+    float a=dot(da,normal);
+    float spread=sqrt(a*a+delta*delta);
+    return da+normal*((a<0.?-spread:spread)-a);
 }
 float structure(float r,float phi,float t,vec4 h0,vec4 hx,vec4 hy){
-    // Short-lived patches have differentially rotating, geodesic centres.
-    // Blend independent realizations over finite lifetimes to bound shear.
-    float omega=1./(r*sqrt(r)+spin);
-    float lifetime=104.;
-    float epoch=t/lifetime;
-    float w=fract(epoch);
-    float l=log(r/inner);
-    float angle=(phi+1.67*l)/tau+epochOffset;
-    vec2 u=vec2(angle-omega*(lifetime*w)/tau+.381966*floor(epoch),l*.378);
-    vec2 v=vec2(angle-omega*(lifetime*(w-1.))/tau+.381966*(floor(epoch)+1.),l*.378);
-    // At source boundaries an implicit screen derivative may include
-    // a sky direction in place of a radius. Explicit neighboring rays
-    // avoid undefined logarithms and preserve the unwrapped phase.
+    // A neighboring geodesic can terminate on another image or on the sky.
     float order=round(h0.y/8.);
     if(hx.w<=0.||hy.w<=0.||round(hx.y/8.)!=order||round(hy.y/8.)!=order)
         return 1.;
+    float l=log(r/inner);
     vec2 rr=vec2(hx.x,hy.x);
     vec2 dl=log(rr/r);
-    vec2 da=(vec2(hx.y,hy.y)-h0.y+1.67*dl)/tau;
-    vec2 x=grad(vec2(da.x,dl.x*.378));
-    vec2 y=grad(vec2(da.y,dl.y*.378));
-    vec2 du=(1./(rr*sqrt(rr)+spin)-omega)*lifetime/tau;
-    vec2 dt=(h0.z-vec2(hx.z,hy.z))*omega/tau;
-    vec2 xu=x-vec2(du.x*w+dt.x,0),yu=y-vec2(du.y*w+dt.y,0);
-    vec2 xv=xu+vec2(du.x,0),yv=yu+vec2(du.y,0);
-    vec2 f=textureGrad(flow,u,xu,yu).rg;
-    vec2 h=textureGrad(flow,v,xv,yv).rg;
-    vec2 detail=vec2(9.,2.3);
-    vec2 a1=textureGrad(flow,u*detail+.184,xu*detail,yu*detail).rg;
-    vec2 a2=textureGrad(flow,v*detail+.184,xv*detail,yv*detail).rg;
-    f=f*.76+a1.yx*.68;
-    h=h*.76+a2.yx*.68;
-    float a=mod(floor(epoch),2.);
-    float fade=smoothstep(0.,1.,w)*pi*.5;
-    float b=mix(f.r,f.g,a)*cos(fade)+mix(h.g,h.r,a)*sin(fade);
-    float sigma=.82*turbulence;
-    return exp(sigma*b-.5*sigma*sigma);
+    float omega=1./(r*sqrt(r)+spin);
+    vec2 neighborOmega=1./(rr*sqrt(rr)+spin);
+    vec2 dphi=vec2(hx.y,hy.y)-h0.y;
+    dphi-=tau*round(dphi/tau);
+    vec2 dtime=h0.z-vec2(hx.z,hy.z);
+    float speedBlur=(omega-exposureWindow.y)*exposureWindow.x/tau;
+    vec2 normal=dot(dl,dl)>1.e-20?normalize(vec2(dl.y,-dl.x)):vec2(1.,0.);
+    vec2 field=vec2(0.);
+    // Large sheared eddies and faster-changing patches of dissipation.
+    // Give the latter more weight where the orbital time is shortest.
+    float small=.48+.22*smoothstep(.010,.038,omega);
+    for(int i=0;i<2;++i){
+        float pitch=i==0?.54:-.27;
+        float speed=i==0?2.:8.;
+        float scale=i==0?.55:.86;
+        // Integral repeat counts preserve each annulus's precomputed
+        // mean. The smaller scale alternates two coprime harmonics.
+        float life=104./speed;
+        float epoch=t/life;
+        float w=fract(epoch);
+        float age=w*life;
+        float a=mod(floor(epoch)+float(i),2.);
+        float first=i==0?1.:11.+2.*a;
+        float next=i==0?1.:13.-2.*a;
+        float turn=epochOffset*speed+.381966*floor(epoch);
+        float base=(phi+pitch*l-omega*age)/tau;
+        vec2 u=vec2(base*first+turn,l*scale+float(i)*.39);
+        vec2 v=vec2((base+omega*life/tau)*next+turn+.381966,u.y);
+        // Differentiate the retarded material angle at both emission
+        // events. The two bands follow the same local gas angular rate.
+        vec2 shear=neighborOmega-omega;
+        vec2 da=(dphi+pitch*dl-neighborOmega*dtime-shear*age)/tau;
+        vec2 du=da*first,dv=(da+life*shear/tau)*next;
+        // Compress the short-lived features along an advected angular
+        // wave. The derivative is positive everywhere. Applying it to
+        // the emissivity as well as its footprint preserves total
+        // annular flux under this change of material coordinates.
+        vec2 jac=vec2(1.);
+        if(i==1){
+            vec2 phase=tau*(3.*vec2(base,base+omega*life/tau)+turn+vec2(0.,.381966))+3.4*l;
+            vec2 amp=.28*cos(phase);
+            vec2 bend=(.28/(3.*tau))*sin(phase);
+            jac+=amp;
+            u.x+=first*bend.x;
+            v.x+=next*bend.y;
+            du=du*jac.x+first*amp.x*(3.4/(3.*tau))*dl;
+            dv=dv*jac.y+next*amp.y*(3.4/(3.*tau))*dl;
+        }
+        if(exposureWindow.x>0.){
+            du=expose(du,normal,speedBlur*first*jac.x);
+            dv=expose(dv,normal,speedBlur*next*jac.y);
+        }
+        vec4 f=textureGrad(flow,u,vec2(du.x,dl.x*scale),vec2(du.y,dl.y*scale));
+        vec4 h=textureGrad(flow,v,vec2(dv.x,dl.x*scale),vec2(dv.y,dl.y*scale));
+        vec2 start=jac.x*mix(f.rb,f.ga,a);
+        vec2 finish=jac.y*mix(h.ga,h.rb,a);
+        field+=(i==0?1.-small:small)*mix(start,finish,smoothstep(0.,1.,w));
+    }
+    return mix(mix(1.,field.x,min(1.,turbulence)),field.y,max(0.,turbulence-1.));
 }
 vec4 endpoint(ivec2 pixel){
 #ifdef CUDA_MAP
@@ -124,7 +142,7 @@ vec3 radiance(vec4 h,vec4 hx,vec4 hy){
     if(layer==2)return heat(clamp(sqrt(sqrt(q/peakQ)),0.,1.));
     float t=tNow-h.z;
     float modulator=turbulence>0.?structure(r,phi,t,h,hx,hy):1.;
-    float edge=smoothstep(0.,.38,1.-r/outer);
+    float edge=smoothstep(0.,0.23,1.-r/outer);
     float emitted=max(q/peakQ*modulator*edge,0.);
     if(emitter.x>0.){
         // A local, orbiting excess in the source frame. Sample the phase
@@ -141,7 +159,7 @@ vec3 radiance(vec4 h,vec4 hx,vec4 hy){
     if(layer==5)return min(photopic(kelvin*g)*visibleGain,vec3(2000.));
     // Hue represents redshifted T on a scaled temperature axis. The
     // luminosity is bolometric; the UV/X-ray peak is outside human vision.
-    return illuminant(kelvin*g*tempScale)*min(diskGain*observed,2000.);
+    return illuminant(paletteK*pow(max(.01,kelvin*g*tempScale),1.42))*min(diskGain*observed,2000.);
 }
 
 #ifdef UMBRA_REFINE
@@ -197,8 +215,26 @@ void main(){
 void main(){
     ivec2 p=ivec2(gl_FragCoord.xy);
     vec4 h=endpoint(p);
-    vec4 hx=endpoint(ivec2(min(p.x^1,width-1),p.y));
-    vec4 hy=endpoint(ivec2(p.x,min(p.y^1,height-1)));
+    vec4 hx=endpoint(ivec2((p.x^1)<width?(p.x^1):max(p.x-1,0),p.y));
+    vec4 hy=endpoint(ivec2(p.x,(p.y^1)<height?(p.y^1):max(p.y-1,0)));
+#ifdef UMBRA_SURFACE
+    if(h.w>0.){
+        // Reevaluate spectral and material radiance at each emission event.
+        // Use the native angular footprint for distant starlight. Separate
+        // sparse quadrature still resolves caustics and silhouettes.
+        vec4 a=texelFetch(fine,2*p,0),b=texelFetch(fine,2*p+ivec2(1,0),0);
+        vec4 c=texelFetch(fine,2*p+ivec2(0,1),0),d=texelFetch(fine,2*p+1,0);
+        // Under load, alternate the retained diagonal. Swapping the
+        // data first keeps all lanes on a single shading branch.
+        if(taps==2&&((p.x^p.y)&1)!=0){
+            vec4 t=a;a=b;b=t;t=c;c=d;d=t;
+        }
+        vec3 sum=radiance(a,b,c)+radiance(d,c,b);
+        if(taps==4)sum+=radiance(b,a,d)+radiance(c,d,a);
+        hdr=sum/float(taps);
+        return;
+    }
+#endif
     hdr=radiance(h,hx,hy);
 }
 #endif

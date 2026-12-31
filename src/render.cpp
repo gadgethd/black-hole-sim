@@ -1,4 +1,5 @@
 #include "render.hpp"
+#include "sky.hpp"
 #include "geodesic.cuh"
 #include "photometry.hpp"
 #include "orbit.hpp"
@@ -40,7 +41,7 @@ void initSpectrum(GLuint& id){
     glTexImage1D(GL_TEXTURE_1D,0,GL_RGB16F,1024,0,GL_RGB,GL_FLOAT,lut.data());
 }
 void samplers(const Program& p){
-    p.use();p.i("skymap",0);p.i("flow",1);p.i("flux",2);p.i("planck",3);p.i("transfer",4);p.i("visibleLut",5);
+    p.use();p.i("skymap",0);p.i("starMap",9);p.i("flow",1);p.i("flux",2);p.i("planck",3);p.i("transfer",4);p.i("visibleLut",5);
 }
 }
 GpuMeter::GpuMeter(){glGenQueries(count,q);}
@@ -95,15 +96,34 @@ Render::Render(bool allowCuda){
     develop.load("develop.frag");radiance.load("radiance.frag");
     develop.use();develop.i("source",0);develop.i("scatter",1);
     samplers(radiance);
-    flow.size(2048,2048,GL_RG16F);
-    flow.bind();gas.use();triangle();
+    if(cuda){
+        // Allocate shader programs before the first pan or pause.
+        surface.load("radiance.frag","screen.vert","#define CUDA_MAP 1\n#define UMBRA_SURFACE 1");
+        samplers(surface);surface.i("fine",10);
+        refineBuffer.load("radiance.frag","screen.vert","#define UMBRA_REFINE 1\n#define CUDA_MAP 1");
+        samplers(refineBuffer);
+        geodesic.load("geodesic.frag");
+    }
+    {
+        constexpr int cols=4096,rows=2048;
+        Target raw,partial,mean;
+        raw.size(cols,rows);raw.bind();gas.use();triangle();
+        Program reduce,normalize;
+        reduce.load("annulus.frag");reduce.use();reduce.i("source",0);
+        partial.size(cols/64,rows,GL_RGBA32F);partial.bind();tex(0,raw.id);triangle();
+        mean.size(1,rows,GL_RGBA32F);mean.bind();tex(0,partial.id);triangle();
+        normalize.load("normalize.frag");normalize.use();
+        normalize.i("source",0);normalize.i("meanFlux",1);
+        flow.size(cols,rows);flow.bind();tex(0,raw.id);tex(1,mean.id);triangle();
+    }
     glBindFramebuffer(GL_FRAMEBUFFER,0);tex(0,flow.id);
     glGenerateMipmap(GL_TEXTURE_2D);params(GL_TEXTURE_2D,GL_LINEAR_MIPMAP_LINEAR,GL_REPEAT);
     ensureGL("Flow generation");
     loadSky(atlas);
+    loadStars(stars);
     // Software rasterizers can advertise anisotropy yet introduce
     // discontinuous dark streaks for highly eccentric disk footprints.
-    // Keep their trilinear filtering. Native GPUs get up to four taps.
+    // Keep their trilinear filtering. Native GPUs get up to eight taps.
     const bool software=hw.name.find("llvmpipe")!=std::string::npos||
         hw.name.find("softpipe")!=std::string::npos||hw.name.find("Software Renderer")!=std::string::npos;
     if(!software&&(SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")||
@@ -112,7 +132,7 @@ Render::Render(bool allowCuda){
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT,&supported);
         for(GLuint id:{flow.id,atlas}){
             tex(0,id);
-            glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MAX_ANISOTROPY_EXT,std::min(4.f,supported));
+            glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MAX_ANISOTROPY_EXT,std::min(8.f,supported));
         }
     }
     initSpectrum(planck);
@@ -124,7 +144,7 @@ Render::Render(bool allowCuda){
 }
 Render::~Render(){
     glDeleteTextures(1,&visible);
-    glDeleteTextures(1,&atlas);glDeleteTextures(1,&planck);glDeleteTextures(1,&flux);
+    glDeleteTextures(1,&stars);glDeleteTextures(1,&atlas);glDeleteTextures(1,&planck);glDeleteTextures(1,&flux);
     glDeleteTextures(1,&bufferTex);glDeleteVertexArrays(1,&vao);
 }
 void Render::sensors(){
@@ -161,18 +181,26 @@ Scan Render::prepare(const Scene& s,int w,int h,float scale,Quality quality,floa
         step=std::min(step,float(.112-.046*spin*nearHole));
     }
     int refineCount=fine?(cuda?4:quality==Quality::Precision?2:1):
-        (quality==Quality::Adaptive&&scale>.99f?1:0);
-    return {s.view,s.spin,disk::isco(s.spin),s.disk?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy,refineCount};
+        (quality==Quality::Adaptive&&scale>(cuda?.92f:.99f)?1:0);
+    // A shallow outer-lip crossing is sensitive to the angular step.
+    if(s.disk&&s.heightScale>0.)step=std::min(step,.098f);
+    const double rin=disk::isco(s.spin);
+    Scan scan{s.view,s.spin,rin,s.disk?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy,refineCount};
+    // Radiation-pressure scale height with a finite outer taper. Limit
+    // H/r <= 1/9, where the circular thin-disc approximation is plausible.
+    if(s.disk&&s.heightScale>0.)
+        scan.photosphere=float(std::min(.75*rin,1.5*s.edd*s.heightScale/disk::efficiency(s.spin)));
+    return scan;
 }
 static void setCamera(const Program& p,const Scan& s){
     auto f=s.view.axes();
-    auto c=gr::camera(float(s.view.r),float(s.spin),float(s.view.theta),0.f,s.view.rain);
+    auto c=gr::gpuCamera(s.view.r,s.spin,s.view.theta,s.view.rain);
     p.f("uFront",f.forward.x,f.forward.y,f.forward.z);p.f("uRight",f.right.x,f.right.y,f.right.z);
     p.f("uUp",f.up.x,f.up.y,f.up.z);p.f("uResolution",s.width,s.height);
     p.f("uLens",s.aspect,f.tanHalf,s.shiftX,s.shiftY);
     p.f("uCamera",c.r,c.a,c.s,c.c);p.f("uBasis",c.sqrtSigma,c.bScale,c.omega,c.halfGap);
     p.f("uRates",c.E0,c.Eslope,c.u0,c.uSlope);p.f("uStart",c.startShift.phi,c.startShift.time,c.phi);
-    p.f("uDisk",s.inner,s.outer,s.step);
+    p.f("uDisk",s.inner,s.outer,s.step);p.f("uHeight",s.photosphere);
     glUniform3i(p.loc("uFlags"),s.view.rain,s.view.stereo,s.limit);
 }
 void Render::traceGL(const Scan& s,Target& dst){
@@ -181,6 +209,96 @@ void Render::traceGL(const Scan& s,Target& dst){
     const auto& p=geodesic;p.use();
     setCamera(p,s);
     triangle();
+}
+// On a steady camera the ray labelled by a particular pixel remains
+// valid as the disc rotates. Trace the 2x2 subpixels in bounded bands
+// with the same metric and lens. A partial map is never presented.
+void Render::refineSurface(const Scan& scan,bool changed){
+    stats.progress=0;
+    stats.samples=1;
+    if(changed){fineRows=edgePhase=slow=settledFrames=0;sampleBudget=4;}
+    if(!scan.improve||!cuda||!scan.refine)return;
+    if(changed&&!scan.complete)return;
+    Scan fine=scan;fine.step=.05f;fine.limit=1024;fine.refine=4;
+#ifdef UMBRA_CUDA
+    if(edgePhase<edgeBatches){
+        // Do not re-integrate 8.3 million central rays on the first
+        // steady frame. The queue remains valid until the view changes.
+        if(scan.complete){device->trace(fine,0,1);edgePhase=edgeBatches;}
+        else device->trace(fine,edgePhase++,edgeBatches);
+        stats.traced=true;
+        if(!scan.complete)return;
+    }
+#endif
+    const int w=scan.width*2,h=scan.height*2;
+    if(scan.outer<=scan.inner||memoryLimited||w>maxSize||h>maxSize||size_t(w)*h>4*9437184)return;
+    if(hw.vram && (hw.vram<5500||(!subpixels.id&&hw.vram-hw.used<1600)))return;
+    if(fineRows<h){
+        if(!subpixels.reserve(w,h,GL_RGBA32F,GL_NEAREST)){
+            memoryLimited=true;
+            std::cerr<<"Insufficient memory for subpixel cache. Keeping native integration.\n";
+            return;
+        }
+        fine.width=w;fine.height=h;
+        subpixels.bind();geodesic.use();setCamera(geodesic,fine);
+        const int batch=scan.complete?h:std::min(h,std::max(32,1820000/w));
+        const int count=std::min(h-fineRows,batch);
+        glViewport(0,fineRows,w,count);triangle();
+        fineRows+=count;
+        stats.progress=float(fineRows)/h;
+        if(fineRows<h||!scan.complete)return;
+    }
+    // On very close views the disc can fill the entire sensor.
+    // Allow the asynchronous query history to settle, then ratchet
+    // down once per sustained overrun without oscillating at rest.
+    if(!scan.complete&&++settledFrames>3&&sampleBudget>1){
+        slow=shadeMeter.last>13.65f?slow+1:std::max(0,slow-1);
+        if(slow>=3){sampleBudget/=2;slow=settledFrames=0;}
+    }
+    stats.progress=1;
+    stats.samples=scan.complete?4:sampleBudget;
+}
+void Render::integrateVolume(const Scan& s,double range,Target& dst,int row,int rows){
+    if(!volume.id)volume.load("geodesic.frag","screen.vert","#define UMBRA_CORONA 1");
+    dst.size(s.width,s.height,GL_RG32F);dst.bind();
+    if(rows)glViewport(0,row,s.width,rows);
+    volume.use();setCamera(volume,s);volume.f("uRange",range);triangle();
+}
+void Render::addVolume(const Scene& scene,const Scan& scan,Target& sensor){
+    // A stationary, axisymmetric volume depends on the ray, never on
+    // orbital phase or color. A lower-rate grid suffices during motion.
+    if(scene.corona<=0.||scene.layer!=Layer::Thermal||scan.view.rain)return;
+    const int w=sensor.w,h=sensor.h;
+    const int divisor=(scene.corona<.035&&scan.outer>0.&&h>=1080)?3:2;
+    if(!haloKey.same(scan)||haloRange!=scene.outer||volumeDivisor!=divisor||(volumeRows>0&&(integral.w!=w||integral.h!=h))){
+        volumeRows=0;
+        haloRange=scene.outer;haloKey=scan;volumeDivisor=divisor;
+    }
+    const bool finish=scan.complete||scan.step<.051f||scan.width>w;
+    if(volumeRows==0&&!finish){
+        Scan low=scan;
+        low.width=std::max(1,scan.width/divisor);low.height=std::max(1,scan.height/divisor);
+        low.step=.12f;
+        integrateVolume(low,scene.outer,diffuse);
+        volumeRows=-1;
+    }
+    if(finish||(scan.improve&&edgePhase>0)){
+        volumeRows=std::max(0,volumeRows);
+        if(volumeRows<h){
+            Scan full=scan;full.width=w;full.height=h;full.step=.05f;full.limit=1024;
+            int rows=finish?h-volumeRows:std::min(h-volumeRows,std::max(32,1480000/w));
+            integrateVolume(full,scene.outer,integral,volumeRows,rows);
+            volumeRows+=rows;
+        }
+    }
+    if(!plasma.id)plasma.load("plasma.frag");
+    sensor.bind();plasma.use();
+    plasma.i("integral",0);plasma.i("planck",3);
+    tex(0,volumeRows==h?integral.id:diffuse.id);tex(3,planck,GL_TEXTURE_1D);
+    plasma.f("temperature",scene.paletteK*1.55);
+    plasma.f("gain",scene.corona*scene.edd/.07);
+    glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);
+    triangle();glDisable(GL_BLEND);
 }
 void Render::prepareDetector(const Scan& s){
     edges=subrings=edgeSide=ringSide=0;
@@ -290,13 +408,19 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         path.previous=s;path.valid=true;
     }
     if(!telescope&&scene.emitter>0.)photometer(scene,s);
-    if(!telescope)shadeMeter.start();
+    if(!telescope){
+        // Keep CUDA handoffs out of the OpenGL lighting timer.
+        const bool edges=s.improve&&useCuda&&(changed||edgePhase<edgeBatches);
+        if(edges)refineSurface(s,changed);
+        shadeMeter.start();
+        if(!edges)refineSurface(s,changed);
+    }
     updateTable(scene);
     const bool multi=W>w||H>h;
     auto& output=multi?path.oversampled:path.light;
     output.size(W,H);output.bind();
     auto shade=[&](const Program& p,bool local){
-        p.use();tex(0,atlas);tex(1,flow.id);tex(2,flux,GL_TEXTURE_1D);tex(3,planck,GL_TEXTURE_1D);
+        p.use();tex(9,stars);tex(0,atlas);tex(1,flow.id);tex(2,flux,GL_TEXTURE_1D);tex(3,planck,GL_TEXTURE_1D);
         if(useCuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,path.transfer.id);
         tex(5,visible,GL_TEXTURE_1D);
         double temperature=disk::temperature(table.peak,scene.mass,scene.edd,scene.spin);
@@ -307,15 +431,16 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         double pairs=std::floor(scene.time/208.);
         p.f("tNow",scene.time-208.*pairs);
         p.f("epochOffset",std::remainder(.763932*pairs,1.));
+        p.f("exposureWindow",scene.shutter,scene.drift);
         p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
-        p.f("skyGain",scene.sky*std::sqrt(scene.background));p.f("diskGain",2.55*scene.edd/.07);
+        p.f("skyGain",scene.sky*std::sqrt(scene.background));p.f("diskGain",1.4025*scene.edd/.07);
         p.f("emitter",scene.emitter,scene.emitter>0.?orbit::omega(scene.emitter,s.spin):0.,
             scene.emitterPhase,echo::sigma);
         p.f("backdrop",scene.background,echo::cutoff);
         // Auto-range the spectral instrument for the tremendous range of
         // mass scales. Mass-specific surface temperatures remain in kelvin.
         double reference=disk::temperature(table.peak,scene.mass,.07,scene.spin);
-        p.f("tempScale",4065.6/reference);
+        p.f("tempScale",1./reference);p.f("paletteK",scene.paletteK);
         p.f("visibleGain",.65*photometry::inverse_y(reference));
         if(local){
             if(useCuda)p.i("mapBase",W*H);
@@ -323,7 +448,10 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         }
         triangle();
     };
-    shade(useCuda?bufferShade:radiance,false);
+    if(!telescope && stats.samples>1){
+        tex(10,subpixels.id);surface.use();surface.i("taps",stats.samples);
+        shade(surface,false);
+    }else shade(useCuda?bufferShade:radiance,false);
     if(s.refine>0){
         auto& program=useCuda?refineBuffer:refine;
         if(!program.id){
@@ -342,6 +470,7 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         glBlitFramebuffer(0,0,W,H,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
         W=w;H=h;
     }
+    if(!telescope)addVolume(scene,s,path.light);
     const bool photograph=scene.layer==Layer::Thermal||scene.layer==Layer::Visible;
     float opt=photograph?float(scene.optics)*.45f:0.f;
     float norm=0.f;
@@ -369,6 +498,7 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
     if(combinedWidth>w)glViewport(0,0,w,h);
     develop.use();tex(0,path.light.id);tex(1,path.blur[0].id);
     develop.f("optical",opt);develop.f("scatterNorm",norm>0?1.f/norm:0.f);
+    develop.i("thermal",int(scene.layer==Layer::Thermal));
     develop.i("upscale",int(W!=w||H!=h));
     develop.f("exposure",photograph?std::exp2(scene.exposure):1.f);
     triangle();

@@ -180,7 +180,7 @@ For each angle $\chi$ around the sky set $\xi=s(as+\sqrt{\kappa}\cos\chi)$. Brac
 
 ## Frequency and radiance
 
-The source is a geometrically thin, opaque equatorial surface rotating in the positive azimuthal direction. Negative spin therefore places the disc in retrograde motion relative to the hole. The first emitting intersection ends a ray. Setting the outer radius to zero removes the surface. A ray launched exactly in the plane has no initial self-intersection. A ray that stays precisely in that plane is a grazing, zero-measure case.
+In the thin limit the source is an opaque equatorial surface rotating in the positive azimuthal direction. Explore extends it to [two elevated faces](height.md) and uses the full metric at the intersection to normalize the circular velocity. The [volume integral](corona.md) can add emission before this first hit. Negative spin therefore places the disc in retrograde motion relative to the hole. The first emitting intersection ends a ray. Setting the outer radius to zero removes the surface. A ray launched exactly in the plane has no initial self-intersection. A ray that stays precisely in that plane is a grazing, zero-measure case.
 
 For a circular equatorial orbit let $\Omega=1/(r^{3/2}+a)$ and $U^t=(1+a/r^{3/2})/\sqrt{1-3/r+2a/r^{3/2}}$. With unit measured frequency at the camera,
 
@@ -222,17 +222,18 @@ A separate offscreen check on Fedora exercised the fragment path in an NVIDIA Op
 
 ### Full-resolution checks
 
-Run `./bin/umbra --validate-4k` on a machine with a hardware OpenGL 4.1 context. The CUDA build runs both backends on a compatible NVIDIA card. `--portable` restricts the test to OpenGL. This check uses the moving Adaptive camera's primary rays before edge refinement. Each of 12 scenes produces a $3840\times2160$ transfer map. The map is read back to host memory and released after that scene. Readback is exclusive to validation and capture operations.
+Run `./bin/umbra --validate-4k` on a machine with a hardware OpenGL 4.1 context. The CUDA build runs both backends on a compatible NVIDIA card. `--portable` restricts the test to OpenGL. This check uses the moving Adaptive camera's primary rays before edge refinement. Each of 15 scenes produces a $3840\times2160$ transfer map. The map is read back to host memory and released after that scene. Readback is exclusive to validation and capture operations.
 
 1. Cases 0 and 1 place an inward-facing Schwarzschild ZAMO at 40 and 6 gravitational radii with vertical fields of 37.5° and 109°. All pixels are compared to the analytic sky-versus-capture boundary. The projected radius in pixels is $H\tan\vartheta/[2\tan(\mathrm{FOV}/2)]$ for image height $H$.
 2. Cases 2 to 5 cover an almost edge-on disc, a nearly polar observer, a retrograde disc and the bare shadow of a rotating hole.
-3. The last six cases are horizon crossings and local limits for spin $0$, $+0.998$ and $-0.998$. For rapidly rotating holes the interactive plunge's angular step decreases smoothly as the camera moves from $r=3$ to $r=2$. The maximum reduction is from 0.112 to 0.066, reached at $|a|\geq0.99$. The reduction starts at $|a|=0.90$. Settled and Precision views already use 0.05.
+3. Cases 6 to 11 are horizon crossings and local limits for spin $0$, $+0.998$ and $-0.998$. For rapidly rotating holes the interactive plunge's angular step decreases smoothly as the camera moves from $r=3$ to $r=2$. The maximum reduction is from 0.112 to 0.066, reached at $|a|\geq0.99$. The reduction starts at $|a|=0.90$. Settled and Precision views already use 0.05.
+4. Cases 12 to 14 test a [finite photosphere](height.md) at the opening view, at 89.9° for spin +0.998 and at an Eddington ratio of 0.3 for spin −0.84. The maximum angular step for a finite surface in motion is 0.098.
 
-All 99,532,800 primary rays per backend are tested for nonfinite output and exhausted integration budgets. A 16-pixel lattice with a different offset in each scene selects 32,400 rays for comparison to the same equations in double precision at step 0.009 and a 5,000-step cap. The independent Hamiltonian and analytic tests above check the equations separately.
+All 124,416,000 primary rays per backend are tested for nonfinite output and exhausted integration budgets. A 16-pixel lattice with a different offset in each scene selects 32,400 rays for comparison to the same equations in double precision at step 0.009 and a 5,000-step cap. The independent Hamiltonian and analytic tests above check the equations separately.
 
-For an illuminated ray the reported residual is the maximum of fractional frequency error and source errors. The sky error is a unit-vector chord. Disc errors are relative radius, wrapped azimuth in radians, absolute image-order error and absolute travel-time error divided by $1+|t|$. The p99 column below gives the largest scene-level 99th percentile across all 12 views. It includes illuminated rays with matching endpoint types. Captured rays have no illuminant to compare.
+For an illuminated ray the reported residual is the maximum of fractional frequency error and source errors. The sky error is a unit-vector chord. Disc errors are relative radius, wrapped azimuth in radians, absolute image-order error and absolute travel-time error divided by $1+|t|$. The p99 column below gives the largest scene-level 99th percentile across all 15 views. It includes illuminated rays with matching endpoint types. Captured rays have no illuminant to compare.
 
-| RTX 4060 Ti, driver 620.85.02 | Shadow disagreements / 16,588,800 | Nonfinite | Exhausted | Wrong endpoint / 388,800 | Largest p99 | Residual above 0.01 |
+| RTX 4060 Ti, driver 620.85.02 | Shadow disagreements / 16,588,800 | Nonfinite | Exhausted | Wrong endpoint / 486,000 | Largest p99 | Residual above 0.01 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | CUDA | 0 | 0 | 0 | 0 | 0.000143 | 5 |
 | OpenGL | 0 | 0 | 0 | 0 | 0.000146 | 8 |

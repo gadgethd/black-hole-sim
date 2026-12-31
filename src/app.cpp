@@ -95,17 +95,35 @@ void Readout::tick(double dt,const RenderStats& s,Quality q,bool motion){
     frameMs=frameMs<=0?dt*1e3:mix(frameMs,dt*1e3,a);
     if(s.traced&&s.traceMs>0&&s.traceMs<80)ray=ray==0?s.traceMs:mix(ray,double(s.traceMs),a);
     if(s.shadeMs>0&&s.shadeMs<80)light=light==0?s.shadeMs:mix(light,double(s.shadeMs),a);
-    cost=ray+light;
     ++frames;elapsed+=dt;
     if(elapsed>=.35){
         fps=frames/elapsed;
         frames=0;elapsed=0;
-        if(q==Quality::Adaptive&&motion){
-            if((cost>16.6||frameMs>22.)&&scale>.46f)scale=std::max(.45f,scale-.1f);
-            else if(cost<11.5&&frameMs<18.4&&scale<1.f)scale=std::min(1.f,scale+.1f);
-        }
     }
-    if(q!=Quality::Adaptive)scale=1.f;
+    // A missed swap can last several refresh intervals with no increase
+    // in GPU cost. Count late frames, but don't change the ray grid for
+    // an isolated compositor stall. Leave it visible on the frame graph.
+    if(q!=Quality::Adaptive||!motion){
+        samples=late=over=0;window=cost=0;
+        if(q!=Quality::Adaptive)scale=1;
+        return;
+    }
+    ++samples;late+=dt>.0195;window+=std::min(dt,.045);
+    if(s.traced&&s.traceMs>0&&s.shadeMs>0){
+        const double ms=std::min(80.,double(s.traceMs+s.shadeMs));
+        const double w=1.-std::exp(-14.*std::min(.02,dt));
+        cost=cost?mix(cost,ms,w):ms;
+        over=ms>14.6?over+1:std::max(0,over-2);
+    }
+    // Respond to sustained expensive trajectories before the next
+    // cadence check. Wait for a fresh timing window after each change.
+    bool burst=over>=4&&cost>14.1&&samples>=6;
+    if(window<.30&&!burst)return;
+    if((burst||cost>14.65||late*2>samples)&&scale>.46f){
+        float drop=(scale>.99f&&cost<18.&&late*4<3*samples)?.05f:.1f;
+        scale=std::max(.45f,scale-drop);
+    }else if(cost<11.8&&late*4<samples&&scale<1.f)scale=std::min(1.f,scale+.1f);
+    window=0;samples=late=over=0;
 }
 App::App(SDL_Window* w,bool allowCuda,bool invisible):window(w),renderer(allowCuda),fall(sim.spin),hidden(invisible){
     if(!hidden){hand=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);crosshair=SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);}
@@ -134,11 +152,20 @@ float App::reserved()const{
 }
 void App::setMode(Mode m){
     if(mode==m){pane=Pane::None;return;}
-    mode=m;pane=Pane::None;paused=false;autoOrbit=false;manual=false;hud=true;grid=false;
+    mode=m;pane=Pane::None;paused=false;autoOrbit=false;manual=false;flyby.active=false;hud=true;grid=false;
     if(mode==Mode::Fall){
         fall=Flight(sim.spin);sim.layer=Layer::Thermal;
     }else if(mode==Mode::Explore)sim.layer=Layer::Thermal;
     if(mode==Mode::Lab){lab=Inspector{};lab.radius=std::max(8.,orbit::isco(sim.spin)+.1);}
+    lastMove=total;
+}
+void App::toggleFlyby(double start){
+    if(mode!=Mode::Explore)return;
+    if(flyby.active){flyby.active=false;return;}
+    manual=autoOrbit=paused=false;
+    pane=Pane::None;
+    flyby={true,start,sim.view};
+    sim.view=flyby.at(start);
     lastMove=total;
 }
 void App::togglePause(){
@@ -151,24 +178,45 @@ void App::toggleFullscreen(){
     if(SDL_SetWindowFullscreen(window,!now))full=!now;else hint(SDL_GetError());
 }
 void App::resetView(){
-    autoOrbit=false;manual=false;lastMove=total;
+    autoOrbit=false;manual=false;flyby.active=false;lastMove=total;
     if(mode==Mode::Fall){
         fall=Flight(sim.spin);paused=true;hint("Back at the release point");
     }else{
-        sim.view=View{};lab.x=-.31;lab.y=.49;hint("Camera reset");
+        sim.view=mode==Mode::Explore?presetScene(0).view:View{};lab.x=-.31;lab.y=.49;hint("Camera reset");
     }
 }
 Scene presetScene(int n){
     Scene sim{};
+    sim.heightScale=.82;
+    if(n==0){
+        sim.view.theta=87.05*rad;sim.view.roll=-7.6*rad;sim.view.fov=33.8*rad;sim.view.phi=9*rad;
+        sim.outer=28.6;sim.turbulence=1.31;sim.paletteK=3940;sim.exposure=-.19;
+        sim.optics=.29;sim.corona=.009;sim.sky=1.07;
+    }
     if(n==1){sim.mass=10;sim.spin=0;sim.view.theta=83*rad;sim.view.r=49;sim.view.roll=0;sim.outer=32;}
     if(n==2){sim.mass=6.5e9;sim.spin=.94;sim.view.theta=32*rad;sim.view.r=48;sim.view.fov=48*rad;sim.view.roll=0;sim.outer=17;}
     if(n==3){sim.spin=.998;sim.mass=12;sim.view.r=27;sim.view.theta=77*rad;sim.view.fov=59*rad;sim.view.roll=-12*rad;sim.outer=18;}
     if(n==4){sim.spin=-.84;sim.view.r=52;sim.view.theta=88*rad;sim.view.roll=7*rad;sim.outer=36;}
     if(n==5){sim.spin=0;sim.disk=false;sim.sky=4;sim.view.r=12;sim.view.fov=71*rad;sim.view.roll=0;}
+    if(n==6){
+        sim.mass=6.5e9;sim.spin=.86;sim.disk=false;sim.corona=.32;sim.sky=.22;
+        sim.view.theta=50*rad;sim.view.roll=-44*rad;sim.view.fov=25*rad;
+        sim.paletteK=2600;sim.exposure=-.6;sim.optics=.25;
+    }
+    if(n==7){
+        sim.view.theta=79.4*rad;sim.view.roll=-16.5*rad;sim.view.fov=35.5*rad;sim.view.phi=152*rad;
+        sim.outer=32;sim.turbulence=1.2;sim.paletteK=3630;sim.exposure=-.7;
+        sim.optics=.25;sim.heightScale=1.31;sim.corona=.012;
+    }
+    if(n==8){
+        sim.view.theta=88.29*rad;sim.view.roll=-8.7*rad;sim.view.fov=31.5*rad;sim.view.phi=22*rad;
+        sim.spin=.4;sim.corona=.022;sim.paletteK=3920;sim.optics=.34;sim.heightScale=1.1;
+        sim.turbulence=1.3;sim.exposure=-.37;sim.outer=31;
+    }
     return sim;
 }
 void App::preset(int n){
-    sim=presetScene(n);pane=Pane::None;autoOrbit=false;manual=false;paused=false;
+    sim=presetScene(n);pane=Pane::None;autoOrbit=false;manual=false;flyby.active=false;paused=false;
     if(mode==Mode::Fall)fall=Flight(sim.spin);
     lastMove=total;
 }
@@ -188,6 +236,7 @@ View App::fallCamera()const{
     return v;
 }
 void App::move(V v,double dt){
+    flyby.active=false;
     auto& c=sim.view;
     double step=dt*.64;
     const double minR=orbit::horizon(sim.spin)+.035;
@@ -226,6 +275,7 @@ void App::move(V v,double dt){
     lastMove=total;
 }
 void App::turn(float dx,float dy){
+    flyby.active=false;
     if(drag==Drag::Scrub||(mode==Mode::Fall&&drag!=Drag::Look))return;
     if(drag==Drag::Look){
         auto& v=mode==Mode::Fall?fall.look:sim.view;
@@ -270,13 +320,14 @@ void App::key(SDL_Scancode k,SDL_Keymod mods){
     case SDL_SCANCODE_R:resetView();break;
     case SDL_SCANCODE_F:
         if(mode!=Mode::Fall){
-            manual=!manual;
+            flyby.active=false;manual=!manual;
             if(!manual)sim.view.yaw=sim.view.pitch=0;
             hint(manual?"Free flight  ·  WASD to move":"Orbit camera  ·  Drag to orbit");
         }else{fall.look.yaw=wrapped(fall.look.yaw+pi);fall.look.pitch=0;}
         break;
-    case SDL_SCANCODE_B:sim.disk=!sim.disk;break;
-    case SDL_SCANCODE_O:if(mode!=Mode::Fall)autoOrbit=!autoOrbit;break;
+    case SDL_SCANCODE_B:sim.disk=!sim.disk;lastMove=total;break;
+    case SDL_SCANCODE_J:toggleFlyby();break;
+    case SDL_SCANCODE_O:if(mode!=Mode::Fall){flyby.active=false;autoOrbit=!autoOrbit;}break;
     case SDL_SCANCODE_G:grid=!grid;break;
     case SDL_SCANCODE_L:
         if(mode==Mode::Fall){
@@ -350,6 +401,7 @@ void App::handle(const SDL_Event& e){
         if(e.button.button==mouseButton){drag=Drag::None;scrub={};}
         break;
     case SDL_EVENT_MOUSE_WHEEL:{
+        flyby.active=false;
         if(pane==Pane::Help)break;
         double dir=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-1:1;
         double factor=std::exp(-.095*dir*e.wheel.y);
@@ -382,11 +434,11 @@ void App::update(double dt,bool instant){
             if(input.length()>0)move(input.unit(),step);
             double az=axis(SDL_SCANCODE_RIGHT,SDL_SCANCODE_LEFT);
             double el=axis(SDL_SCANCODE_DOWN,SDL_SCANCODE_UP);
-            if(az||el){sim.view.phi+=az*step;sim.view.theta=clamp(sim.view.theta+el*step,.002,pi-.002);lastMove=total;}
+            if(az||el){flyby.active=false;sim.view.phi+=az*step;sim.view.theta=clamp(sim.view.theta+el*step,.002,pi-.002);lastMove=total;}
         }
         auto& v=mode==Mode::Fall?fall.look:sim.view;
         const double roll=axis(SDL_SCANCODE_X,SDL_SCANCODE_Z);
-        if(roll){v.roll=wrapped(v.roll+roll*step*.6);lastMove=total;}
+        if(roll){flyby.active=false;v.roll=wrapped(v.roll+roll*step*.6);lastMove=total;}
     }
     sim.view.r=clamp(sim.view.r,orbit::horizon(sim.spin)+.035,250.);
     if(mode==Mode::Fall){
@@ -399,12 +451,27 @@ void App::update(double dt,bool instant){
     }else{
         if(!paused){
             sim.time+=dt*rates[rate];
-            if(follow)sim.view.phi+=dt*rates[rate]*orbit::frameDrag(sim.view.r,sim.spin,sim.view.theta);
+            if(flyby.active){
+                flyby.elapsed+=dt;
+                sim.view=flyby.at(flyby.elapsed);
+                lastMove=total;
+            }else if(follow)sim.view.phi+=dt*rates[rate]*orbit::frameDrag(sim.view.r,sim.spin,sim.view.theta);
         }
         if(autoOrbit)sim.view.phi+=dt*.095;
         sim.view.phi=wrapped(sim.view.phi);
     }
     shown=sim;
+    // The independent paths and transfer functions in the lab are
+    // defined on the equatorial plane. Preserve its exact thin limit.
+    if(mode!=Mode::Explore)shown.heightScale=shown.corona=0;
+    if(!paused&&mode==Mode::Explore&&!captureReady){
+        // A fixed fractional exposure at the presentation target avoids
+        // sharpness fluctuating with scheduling jitter. It is an angular
+        // footprint on the gas, never a blend against the last frame.
+        shown.shutter=sim.shutter>0?sim.shutter:rates[rate]/150.;
+        shown.drift=follow&&!flyby.active?orbit::frameDrag(sim.view.r,sim.spin,sim.view.theta):0.;
+        if(autoOrbit)shown.drift+=.095/rates[rate];
+    }
     if(mode==Mode::Lab&&lab.tab==Instrument::Echoes&&sim.disk){
         double r=lab.emitter=clamp(lab.emitter,orbit::isco(sim.spin),sim.outer);
         shown.emitter=r;
@@ -421,12 +488,17 @@ void App::update(double dt,bool instant){
     slide=instant||dualView()?target:mix(slide,target,1.-std::exp(-dt*17.));
     if(std::abs(slide-target)<.08)slide=target;
     if(total-lastSensor>.45){lastSensor=total;renderer.sensors();}
-    bool motion=runningFall||total-lastMove<.24||slide!=target;
+    bool motion=mobileCapture||(!captureReady&&(runningFall||total-lastMove<.24||slide!=target));
     float renderScale=quality==Quality::Adaptive&&motion?read.scale:1;
     Quality q=quality==Quality::Adaptive&&!motion?Quality::Settled:quality;
     // With a split sensor, ray trace the local half only. Its optical
     // centre is already correct, even when the instruments are hidden.
-    active=renderer.prepare(shown,localWidth(),height,renderScale,q,dualView()?0.f:float(slide)/H,0);
+    bool refineAtRest=renderer.cuda&&q==Quality::Settled&&mode==Mode::Explore&&(shown.disk||shown.corona>0.)&&
+        (shown.layer==Layer::Thermal||shown.layer==Layer::Visible);
+    active=renderer.prepare(shown,localWidth(),height,renderScale,refineAtRest?Quality::Adaptive:q,
+        dualView()?0.f:float(slide)/H,0);
+    active.improve=refineAtRest;
+    active.complete=captureReady&&!mobileCapture;
 }
 void App::draw(){
     if(!hidden&&hud!=SDL_CursorVisible()){
@@ -434,7 +506,7 @@ void App::draw(){
     }
     if(mode==Mode::Fall&&(hud||dualView())){
         auto& obs=fall.distant;
-        Scene external=sim;external.layer=sim.layer==Layer::Visible?Layer::Visible:Layer::Thermal;
+        Scene external=shown;external.exposure=sim.exposure;external.layer=sim.layer==Layer::Visible?Layer::Visible:Layer::Thermal;
         const double field=2*std::atan(telescopeZoom()*std::tan(.5*obs.fov));
         external.view={obs.r,obs.theta,obs.phi,0,0,0,field,false,false};
         external.time=obs.observerKS;

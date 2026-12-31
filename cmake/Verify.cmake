@@ -9,8 +9,8 @@ endforeach()
 set(_sky "${DATA}/assets/sky")
 file(STRINGS "${_sky}/checksums.sha256" _tiles)
 list(LENGTH _tiles _count)
-if(NOT _count EQUAL 4)
-    message(FATAL_ERROR "Incorrect number of sky tiles")
+if(NOT _count EQUAL 5)
+    message(FATAL_ERROR "Incorrect number of sky assets")
 endif()
 foreach(_line IN LISTS _tiles)
     if(NOT _line MATCHES "^([a-f0-9]+) +([a-z0-9_.]+)$")
@@ -23,7 +23,8 @@ foreach(_line IN LISTS _tiles)
     endif()
 endforeach()
 foreach(_file assets/fonts/Inter-LICENSE.txt assets/fonts/SourceCodePro-LICENSE.md
-              assets/sky/README.md shaders/geodesic.frag shaders/color.glsl
+              assets/sky/README.md shaders/geodesic.frag shaders/color.glsl shaders/sky.glsl shaders/corona.glsl shaders/plasma.frag
+              shaders/normalize.frag shaders/annulus.frag
               shaders/collect.vert shaders/collect.frag shaders/mark.frag shaders/subray.frag shaders/quadrature.glsl
               licenses/ThirdParty.txt)
     if(NOT EXISTS "${DATA}/${_file}")

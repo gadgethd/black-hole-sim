@@ -70,6 +70,91 @@ vec2 integrate(vec2 d0, vec2 dm, vec2 d1, float h, float t) {
     return h*t*(d0 + t*(q + t*c));
 }
 
+// Two opaque faces. See the CPU/CUDA counterpart SurfaceStep in
+// geodesic.cuh. The gap is positive in vacuum outside the finite annulus.
+uniform float uHeight;
+bool surfacePossible(vec4 b,vec4 e,vec4 db,vec4 de) {
+    vec2 low = min(min(b.xw,e.xw),min(b.xw+db.xw/3.0,e.xw-de.xw/3.0));
+    vec2 high = max(max(b.xw,e.xw),max(b.xw+db.xw/3.0,e.xw-de.xw/3.0));
+    if (high.x*uDisk.y < 1.0 || low.x*uDisk.x > 1.0) return false;
+    float zMin = max(low.y,-high.y);
+    if (zMin <= 0.0) return true;
+    if (zMin*uDisk.x > uHeight*(4.0/27.0)+2.e-7) return false;
+    float peak = clamp((4.0/9.0)/uDisk.x,low.x,high.x);
+    float taper = smoothstep(0.0,.44,1.0-1.0/(uDisk.y*high.x));
+    return zMin <= uHeight*peak*(1.0-sqrt(uDisk.x*peak))*taper + 2.e-7;
+}
+// (u, cos(theta), du/dt, dcos(theta)/dt), t is fraction of the step.
+vec2 clearance(vec4 b,vec4 e,vec4 db,vec4 de,float t,int side) {
+    vec2 delta=e.xw-b.xw;
+    vec2 A=3.0*delta-2.0*db.xw-de.xw, B=db.xw+de.xw-2.0*delta;
+    vec2 y=b.xw+t*(db.xw+t*(A+t*B));
+    vec2 dy=db.xw+t*(2.0*A+3.0*t*B);
+    float u=y.x, z=y.y;
+    float value, slope;
+    if (u*uDisk.y <= 1.0) {
+        value=uHeight*(u-1.0/uDisk.y);
+        slope=uHeight;
+    } else {
+        float v=sqrt(uDisk.x*u);
+        value=uHeight*u*(1.0-v);
+        slope=uHeight*(1.0-1.5*v);
+        if (u*uDisk.y<1.0/.56) {
+            float x=1.0/(uDisk.y*u), s=clamp((1.0-x)/.44,0.0,1.0), f=s*s*(3.0-2.0*s);
+            slope=slope*f+uHeight*(1.0-v)*(6.0/.44)*s*(1.0-s)*x;
+            value*=f;
+        }
+    }
+    if (side!=0) return vec2(-value,float(side)*abs(dy.y)-slope*dy.x);
+    return vec2(abs(z)-value,(z<0.0?-dy.y:dy.y)-slope*dy.x);
+}
+float findSurface(vec4 b,vec4 e,vec4 db,vec4 de,float equator) {
+    if (!surfacePossible(b,e,db,de)) return -1.0;
+    float lo=0.0;
+    vec2 left=clearance(b,e,db,de,lo,b.w==0.0?1:0);
+    float sense=left.x<0.0 || (left.x==0.0 && left.y<0.0)?-1.0:1.0;
+    bool wide=abs(b.x-e.x)*uDisk.y>.17 && (b.x*uDisk.y<1.8 || e.x*uDisk.y<1.8);
+    int n=wide?8:1;
+    int i=1;
+    for (int segment=0;segment<9 && i<=n;++segment) {
+        float hi=float(i)/float(n);
+        if (equator>lo && equator<hi) hi=equator;
+        else ++i;
+        vec2 right=clearance(b,e,db,de,hi,hi==equator?-1:0);
+        if (sense*right.x>0.0 && sense*left.y<0.0 && sense*right.y>0.0) {
+            float a=lo, d=hi;
+            for (int j=0;j<13;++j) {
+                float m=.5*(a+d);
+                vec2 q=clearance(b,e,db,de,m,0);
+                if (sense*q.x<=0.0) {hi=m;right=q;break;}
+                if (abs(q.x)<1.e-8 && j>=11) return m;
+                if (sense*q.y<0.0) a=m;
+                else d=m;
+            }
+        }
+        if (sense*right.x<=0.0) {
+            if (left.x==right.x) return hi;
+            float t=lo+(hi-lo)*left.x/(left.x-right.x);
+            for (int j=0;j<16;++j) {
+                vec2 q=clearance(b,e,db,de,t,0);
+                if (abs(q.x)<1.e-6*(abs(q.y)+1.e-6)) break;
+                if (sense*q.x>0.0) lo=t;
+                else hi=t;
+                float next=q.y!=0.0?t-q.x/q.y:lo;
+                if (next==t && q.y!=0.0) break;
+                if (!(next>lo && next<hi)) next=.5*(lo+hi);
+                t=next;
+            }
+            return t;
+        }
+        lo=hi;left=hi==equator?clearance(b,e,db,de,hi,1):right;
+    }
+    return -1.0;
+}
+
+#ifdef UMBRA_CORONA
+#include "corona.glsl"
+#endif
 vec4 traceRay(vec3 d) {
     float r0 = uCamera.x, a = uCamera.y, s = uCamera.z, c = uCamera.w;
     float horizon = 1.0 + uBasis.w, horizonU = 1.0 / horizon;
@@ -96,12 +181,21 @@ vec4 traceRay(vec3 d) {
                         : vec2(uStart.z, -r0);
     float stiff = J2 + 2.0*f.aE2 + 0.5*E*E;
     float maxH = uDisk.z * inversesqrt(stiff);
+#ifdef UMBRA_CORONA
+    // Radial rays have little angular momentum but can traverse most
+    // of the source in a single angular step. Resolve the radial taper.
+    maxH=min(maxH,.35*uDisk.z/max(.001,abs(E)));
+#endif
+    bool elevated=uHeight>0.0 && uDisk.y>uDisk.x && uDisk.x>0.0;
     float order = 0.0;
     for (int i=0; i<uFlags.z; ++i) {
         float u = q.x;
         float freq2 = (1.3*K + abs(f.cubic)*u)*u;
         float freqHi = uFlags.x!=0 ? (6.0*K + abs(f.cubic)*u)*u : freq2;
         float h = freqHi > stiff ? uDisk.z*inversesqrt(freqHi) : maxH;
+#ifdef UMBRA_CORONA
+        h=min(h,maxH);
+#endif
         if (u > horizonU) {
             // Enforce the unique physical radial branch in the interior.
             float u2 = u*u, p = E + f.quad*u2;
@@ -125,14 +219,53 @@ vec4 traceRay(vec3 d) {
         vec2 dm = rates(f,mid.x,mid.w,midDu,side);
         vec2 d1 = rates(f,qe.x,qe.w,ve.x,side);
 
-        if ((q.w > 0.0 && qe.w <= 0.0) || (q.w < 0.0 && qe.w >= 0.0)) {
-            float t = crossing(q.w,qe.w,h*v.w,h*ve.w);
+        bool crosses=(q.w>0.0 && qe.w<=0.0) || (q.w<0.0 && qe.w>=0.0);
+        float equator=crosses?crossing(q.w,qe.w,h*v.w,h*ve.w):-1.0;
+        float t=equator;
+        if (elevated) t=findSurface(q,qe,h*v,h*ve,equator);
+#ifdef UMBRA_CORONA
+        // Only integrate up to the first opaque source. The remainder
+        // of a step past infinity or the horizon has zero emissivity.
+        float fraction=1.;
+        if(t>=0.) {
+            float uc=hermite(q,qe,h*v,h*ve,t).x;
+            if(uc>0. && uc<horizonU && (elevated||(uc*uDisk.x<=1.&&uc*uDisk.y>=1.)))fraction=t;
+        }
+        float start=0.,edge=1./uRange;
+        if((q.x-edge)*(qe.x-edge)<0.){
+            float cut=crossing(q.x-edge,qe.x-edge,h*v.x,h*ve.x);
+            if(q.x<edge)start=min(cut,fraction);else fraction=min(cut,fraction);
+        }
+        if(qe.x>horizonU)fraction=min(fraction,crossing(q.x-horizonU,qe.x-horizonU,h*v.x,h*ve.x));
+        // Two-point Gauss-Legendre quadrature at the radial tapers.
+        // Elsewhere one midpoint suffices for the slowly varying source.
+        float ds=max(0.,fraction-start);
+        bool gauss=min(q.x,qe.x)*uRange<2.09||max(q.x,qe.x)*(horizon+.8)>=1.;
+        float offset=gauss?.28867513459*ds:0.;
+        vec4 point=hermite(q,qe,h*v,h*ve,start+.5*ds-offset);
+        vec2 density=emission(point.x,point.w,horizon,f);
+        if(gauss){
+            point=hermite(q,qe,h*v,h*ve,start+.5*ds+offset);
+            density=.5*(density+emission(point.x,point.w,horizon,f));
+        }
+        moments+=density*(h*ds);
+#endif
+        if (crosses && (t<0.0 || equator<t)) {
+            float uEq=hermite(q,qe,h*v,h*ve,equator).x;
+            if (uEq>0.0 && uEq<horizonU) order+=1.0;
+        }
+        if (t>=0.0) {
             vec4 at = hermite(q,qe,h*v,h*ve,t);
             if (at.x > 0.0 && at.x < horizonU) {
                 float r = 1.0/at.x;
+                if (elevated) r=clamp(r,uDisk.x,uDisk.y);
                 if (r >= uDisk.x && r <= uDisk.y) {
                     float u32 = at.x*sqrt(at.x);
                     float den = 1.0 - 3.0*at.x + 2.0*a*u32;
+                    if (elevated) {
+                        float z2=at.w*at.w, p=a*u32, aa=a*a*at.x*at.x;
+                        den+=at.x*z2*(1.0+aa-2.0*(2.0*p-aa+p*p*z2)/(1.0+aa*z2));
+                    }
                     float freq = E*(1.0 + a*u32) - L*u32;
                     if (den > 0.0 && freq > 0.0) {
                         vec2 w = A + integrate(d0,dm,d1,h,t);
@@ -145,7 +278,7 @@ vec4 traceRay(vec3 d) {
                         return vec4(r,phi + 8.0*order,w.y,sqrt(den)/freq);
                     }
                 }
-                order += 1.0;
+                if (crosses && equator>=t) order+=1.0;
             }
         }
         if (qe.x >= horizonU && ve.x >= 0.0) return vec4(0.0);
@@ -185,5 +318,8 @@ vec4 tracePixel(vec2 position) {
 #ifndef UMBRA_REFINE
 void main() {
     hitData = tracePixel(gl_FragCoord.xy);
+#ifdef UMBRA_CORONA
+    hitData=vec4(moments,0.,1.);
+#endif
 }
 #endif

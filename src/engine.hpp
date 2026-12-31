@@ -47,7 +47,10 @@ enum class Quality : int { Adaptive, Native, Precision, Settled };
 struct Scene {
     View view;
     double spin=.56, mass=4.3e6, edd=.07, outer=26.5, turbulence=1.16;
-    double time=0, exposure=0, sky=.85, optics=.40;
+    double time=0, exposure=0, sky=.85, optics=.28;
+    double shutter=0, drift=0;
+    // The thermal palette is a scaled temperature axis. Visible is independent.
+    double paletteK=3860, heightScale=0, corona=0;
     // Positive only in the orbital light-curve experiment.
     double emitter=0, emitterPhase=0, background=1;
     bool disk=true;
@@ -60,9 +63,11 @@ struct Scan {
     int limit,width,height;
     float aspect,shiftX,shiftY;
     int refine=0;
+    float photosphere=0;
+    bool improve=false, complete=false;
     bool same(const Scan& p) const {
         // Axisymmetry removes phi from the expensive part of the calculation.
-        return refine==p.refine && spin==p.spin && inner==p.inner && outer==p.outer && step==p.step
+        return photosphere==p.photosphere && refine==p.refine && spin==p.spin && inner==p.inner && outer==p.outer && step==p.step
             && limit==p.limit && width==p.width && height==p.height && aspect==p.aspect
             && shiftX==p.shiftX && shiftY==p.shiftY && view.r==p.view.r
             && view.theta==p.view.theta && view.rain==p.view.rain && view.stereo==p.view.stereo
@@ -83,7 +88,8 @@ struct Integrator {
     ~Integrator();
     Integrator(const Integrator&)=delete;
     void allocate(size_t pixels);
-    void trace(const Scan& scan);
+    // A nonzero batch count upgrades the previous edge bundles in place.
+    void trace(const Scan& scan,unsigned batch=0,unsigned batches=0);
     unsigned buffer() const;
     float milliseconds(bool sync=false);
     void updateSensor();

@@ -98,7 +98,8 @@ void App::header(){
     tool({r-198,27,42,42},Icon::Camera,"Save a clean frame  ·  F12",[this]{save=true;saveUi=false;});
 }
 void App::transport(float x,float y){
-    Rect b{x-146,y-26,292,52};
+    float width=mode==Mode::Explore?403.f:292.f;
+    Rect b{x-width/2,y-26,width,52};
     ui.box(b,26,Color(0x0f141b,.90));ui.outline(b,26,line,.95);shield(b);
     tool({b.x+7,y-19,38,38},paused?Icon::Play:Icon::Pause,paused?"Play  ·  Space":"Pause  ·  Space",
         [this]{togglePause();},true,false,18);
@@ -113,7 +114,17 @@ void App::transport(float x,float y){
     ui.icon(Icon::Orbit,{orb.x+17,y},18,autoOrbit?aqua:secondary);
     ui.text("Auto orbit",orb.x+33,y,13.5f,autoOrbit?aqua:white,Medium);
     ui.dot({orb.r()-13,y},2.7f,autoOrbit?aqua:dim);
-    hot(orb,"Orbit around the spin axis  ·  O",[this]{autoOrbit=!autoOrbit;});
+    hot(orb,"Orbit around the spin axis  ·  O",[this]{key(SDL_SCANCODE_O,SDL_KMOD_NONE);});
+    if(mode==Mode::Explore){
+        ui.line(b.x+288,y-10,b.x+288,y+10,1,line);
+        Rect rail{b.x+293,y-18,102,36};
+        bool on=flyby.active;
+        if(hover(rail)||on)ui.box(rail,18,on?aqua.fade(.13):soft);
+        ui.icon(Icon::Compass,{rail.x+18,y},18,on?aqua:secondary);
+        ui.text("Flyby",rail.x+34,y,13.5f,on?aqua:white,Medium);
+        ui.dot({rail.r()-13,y},2.7f,on?aqua:dim);
+        hot(rail,"Fly over the disc and around the spin axis  ·  J",[this]{toggleFlyby();});
+    }
 }
 void App::explore(){
     ui.gradient({0,H-198,W,198},Color(0x04070c,0),Color(0x04070c,.94));
@@ -147,7 +158,7 @@ void App::explore(){
     }
 }
 void App::parameters(){
-    Rect b{W-365,94,338,658};
+    Rect b{W-365,94,338,mode==Mode::Explore?711.f:634.f};
     panel(b);
     float x=b.x+21,y=b.y+29,w=b.w-42;
     ui.text("Parameters",x,y,19,white,Bold);
@@ -167,15 +178,15 @@ void App::parameters(){
     slider({x,y+173,w,43},"Spin",fmt("%+.3f",sim.spin),.5+sim.spin/1.996,
         [this](double u){sim.spin=std::abs(u-.5)<.008?0:1.996*(u-.5);lastMove=total;},
         "a* = Jc / GM²   ·   Negative reverses the hole",true);
-    ui.line(x,y+229,x+w,y+229,1,line);
-    section(x,y+251,"Camera");
+    ui.line(x,y+225,x+w,y+225,1,line);
+    section(x,y+246,"Camera");
     if(mode!=Mode::Fall){
         double near=orbit::horizon(sim.spin)+.035;
-        slider({x,y+270,w,43},"Radius",units(sim.view.r,2)+" M",std::log(sim.view.r/near)/std::log(250./near),
+        slider({x,y+264,w,43},"Radius",units(sim.view.r,2)+" M",std::log(sim.view.r/near)/std::log(250./near),
             [this,near](double u){sim.view.r=near*std::pow(250./near,u);lastMove=total;},"Distance in gravitational radii");
-        slider({x,y+324,w,43},"Inclination",fmt("%.1f°",sim.view.theta/rad),sim.view.theta/pi,
+        slider({x,y+313,w,43},"Inclination",fmt("%.1f°",sim.view.theta/rad),sim.view.theta/pi,
             [this](double u){sim.view.theta=clamp(pi*u,.002,pi-.002);lastMove=total;},"Polar angle measured from the spin axis");
-        slider({x,y+378,w,43},"Field of view",fmt("%.1f°",sim.view.fov/rad),(sim.view.fov/rad-6)/119.,
+        slider({x,y+362,w,43},"Field of view",fmt("%.1f°",sim.view.fov/rad),(sim.view.fov/rad-6)/119.,
             [this](double u){sim.view.fov=(6+119*u)*rad;lastMove=total;},"Vertical field of view");
     }else{
         switcher({x,y+267,w,35},"Widen lens during descent",fall.autoLens,[this]{
@@ -186,17 +197,28 @@ void App::parameters(){
             [this](double u){fall.look.fov=(34+211*u)*rad;fall.autoLens=false;lastMove=total;},"Vertical stereographic field of view");
         button({x,y+374,w,38},"Look behind",Icon::Swap,[this]{fall.look.yaw=wrapped(fall.look.yaw+pi);});
     }
-    ui.line(x,y+437,x+w,y+437,1,line);
-    switcher({x,y+448,w,34},"Accretion disc",sim.disk,[this]{sim.disk=!sim.disk;},"Show or hide the disc  ·  B");
-    slider({x,y+491,w,41},"Outer radius",units(sim.outer,1)+" M",(sim.outer-12)/88.,
-        [this](double u){sim.outer=12+u*88;sim.disk=true;lastMove=total;},"Inner edge follows the ISCO");
-    slider({x,y+539,w,41},"Accretion rate",units(sim.edd*100,2)+" %",std::log(sim.edd/.001)/std::log(300.),
-        [this](double u){sim.edd=.001*std::pow(300.,u);sim.disk=true;},"Eddington fraction with ISCO efficiency");
-    slider({x,y+587,w,41},"Turbulence",units(sim.turbulence,2),sim.turbulence/2.,
+    ui.line(x,y+420,x+w,y+420,1,line);
+    switcher({x,y+426,w,34},"Accretion disc",sim.disk,[this]{sim.disk=!sim.disk;lastMove=total;},"Show or hide the disc  ·  B");
+    slider({x,y+465,w,41},"Outer radius",units(sim.outer,1)+" M",(sim.outer-12)/88.,
+        [this](double u){sim.outer=12+u*88;if(shown.corona==0)sim.disk=true;lastMove=total;},"Inner edge follows the ISCO");
+    slider({x,y+510,w,41},"Accretion rate",units(sim.edd*100,2)+" %",std::log(sim.edd/.001)/std::log(300.),
+        [this](double u){sim.edd=.001*std::pow(300.,u);if(shown.corona==0)sim.disk=true;lastMove=total;},"Eddington fraction with ISCO efficiency");
+    slider({x,y+555,w,41},"Turbulence",units(sim.turbulence,2),sim.turbulence/2.,
         [this](double u){sim.turbulence=u*2.;},"Amplitude of orbiting surface variations");
+    if(mode==Mode::Explore){
+        const bool limited=1.5*sim.edd*sim.heightScale/disk::efficiency(sim.spin)>.75*disk::isco(sim.spin);
+        Str label=sim.heightScale==0.?"Thin":units(sim.heightScale,2)+"×"+(limited?"  ·  capped":"");
+        slider({x,y+600,w,41},"Surface height",label,sim.heightScale*.5,
+            [this](double u){sim.heightScale=u<.01?0:2*u;sim.disk=true;lastMove=total;},
+            "Scales the pressure height. Zero gives an equatorial plane.");
+        slider({x,y+645,w,41},"Corona",sim.corona==0.?"Off":units(100*sim.corona,2)+"×",
+            std::log1p(1000*sim.corona)/std::log(2001.),
+            [this](double u){sim.corona=u<.01?0:.001*std::expm1(u*std::log(2001.));sim.layer=Layer::Thermal;},
+            "Optically thin emission in the thermal view. Turn off the disc to isolate it.");
+    }
 }
 void App::preferences(){
-    Rect b{W-365,94,338,668};
+    Rect b{W-365,94,338,698};
     panel(b);
     float x=b.x+21,y=b.y+30,w=b.w-42;
     ui.text("Display",x,y,19,white,Bold);
@@ -221,22 +243,27 @@ void App::preferences(){
     section(x,y+329,"Photometry");
     slider({x,y+351,w,43},"Exposure",fmt("%+.1f EV",sim.exposure),(sim.exposure+6)/10,
         [this](double u){sim.exposure=-6+10*u;},"Display exposure in stops");
-    slider({x,y+407,w,43},"Sky brightness",units(sim.sky,2)+"×",sim.sky/5,
+    slider({x,y+402,w,43},"Sky brightness",units(sim.sky,2)+"×",sim.sky/5,
         [this](double u){sim.sky=5*u;},"NASA deep star map");
-    slider({x,y+463,w,43},"Optical scatter",fmt("%.1f %%",sim.optics*45),sim.optics,
+    slider({x,y+453,w,43},"Optical scatter",fmt("%.1f %%",sim.optics*45),sim.optics,
         [this](double u){sim.optics=u;},"Energy spread by the camera point spread function");
-    ui.line(x,y+525,x+w,y+525,1,line);
-    ui.text(renderer.cuda?"NVIDIA CUDA":"OpenGL 4.1",x,y+550,13,aqua,Medium);
-    ui.text(fmt("%d × %d",width,height),x+w,y+550,13,white,Mono,Right);
-    button({x,y+580,w,40},"Hide interface",Icon::Hide,[this]{hud=false;pane=Pane::None;} ,false,"H to restore controls");
+    slider({x,y+504,w,43},"Thermal palette",fmt("%.0f K",sim.paletteK),(sim.paletteK-2300)/6700.,
+        [this](double u){sim.paletteK=std::round((2300+6700*u)/10)*10;},
+        "False-color scale only. V selects the physical visible spectrum.");
+    ui.line(x,y+560,x+w,y+560,1,line);
+    ui.text(renderer.cuda?"NVIDIA CUDA":"OpenGL 4.1",x,y+586,13,aqua,Medium);
+    ui.text(fmt("%d × %d",width,height),x+w,y+586,13,white,Mono,Right);
+    button({x,y+612,w,40},"Hide interface",Icon::Hide,[this]{hud=false;pane=Pane::None;} ,false,"H to restore controls");
 }
 void App::presets(){
-    Rect b{26,H-505,337,362};
+    Rect b{26,H-655,337,512};
     panel(b);
     section(b.x+20,b.y+26,"System presets");
-    const char* names[]={"Galactic center","Stellar remnant","Giant elliptical","Extreme Kerr","Retrograde disc","Bare Schwarzschild"};
-    const char* desc[]={"4.3 million solar masses","10 solar masses   /   no spin","6.5 billion solar masses","ISCO near the horizon","Opposing angular momenta","Starlight only"};
-    for(int i=0;i<6;i++){
+    const char* names[]={"Galactic center","Stellar remnant","Giant elliptical","Extreme Kerr","Retrograde disc","Bare Schwarzschild",
+                         "Transparent plasma","Above the disc","Photon rings"};
+    const char* desc[]={"4.3 million solar masses","10 solar masses   /   no spin","6.5 billion solar masses","ISCO near the horizon","Opposing angular momenta","Starlight only",
+                        "See through the radiating gas","Grazing view over the near side","Almost edge-on   /   88.3°"};
+    for(int i=0;i<int(std::size(names));i++){
         Rect item{b.x+9,b.y+47+i*50.f,b.w-18,49};
         if(hover(item))ui.box(item,10,soft);
         ui.text(names[i],item.x+12,item.y+14,14.5f,white,Medium);
@@ -336,7 +363,7 @@ void App::help(){
     row(5,"Free flight / look back in Fall","F");
     row(6,"Play or pause / rate","Space   /   − +");
     row(7,"Parameters / recenter","P   /   R");
-    row(8,"Disc / layer / auto orbit","B   /   V   /   O");
+    row(8,"Disc / layer / orbit / flyby","B   /   V   /   O   /   J");
     row(9,"Interface / guides / critical curve","H   /   G   /   C");
     row(10,"Performance / fullscreen","F3   /   F11");
     row(11,"Frame / with HUD / CSV","F12   /   Shift + F12   /   F9");
@@ -351,7 +378,7 @@ void App::help(){
         for(auto str:lines){ui.text(str,x,yy,13.2f,secondary);yy+=19;}
     };
     paragraph(0,"Natural units",{"Distance M is GM/c². Time M is GM/c³.","Changing mass scales lengths and clocks.","The same view in M preserves the shadow."});
-    paragraph(1,"Light and color",{"Rays end on the thin disc, the sky or in shadow.","Brightness includes the fourth power of g.","V cycles layers, including 360–830 nm light."});
+    paragraph(1,"Light and color",{"Rays end on the disc, the sky or in shadow.","Brightness includes the fourth power of g.","V cycles layers, including 360–830 nm light."});
     paragraph(2,"Fall",{"Press T to compare clocks or L for real time.","The telescope can receive only light emitted","before the plunge crosses the horizon."});
     paragraph(3,"Science Lab",{"Pick a ray and rotate the path plot. Study","orbits and light cones. In Echoes, drag the","light curve to move the orbiting emitter."});
 }
@@ -386,7 +413,11 @@ void App::diagnostics(){
         prevX=gx;prevY=gy;
     }
     setting(x,y+125,w,"Frame",read.frameMs?fmt("%.2f ms",read.frameMs):"—");
-    setting(x,y+151,w,"Ray grid",fmt("%d × %d",active.width,active.height));
+    const auto& stats=renderer.stats;
+    Str gridSize=fmt("%d × %d",active.width,active.height);
+    if(stats.samples>1)gridSize+=fmt("  ·  %d×",stats.samples);
+    else if(stats.progress>0&&stats.progress<1)gridSize+=fmt("  ·  %.0f%%",stats.progress*100);
+    setting(x,y+151,w,"Ray grid",gridSize);
     setting(x,y+177,w,"Integration",renderer.stats.traced?(read.ray?fmt("%.2f ms",read.ray):"—"):"Cached",aqua);
     setting(x,y+203,w,"Lighting",read.light?fmt("%.2f ms",read.light):"—");
     setting(x,y+229,w,"GPU load",card.gpu<0?"Unavailable":fmt("%d %%   %d °C",card.gpu,card.temp));

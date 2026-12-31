@@ -29,10 +29,23 @@ struct RenderStats {
     int w=0,h=0;
     float traceMs=0,shadeMs=0;
     bool traced=false;
+    int samples=1;
+    float progress=0;
 };
 struct Render {
-    GLuint vao=0,atlas=0,flux=0,planck=0,visible=0,bufferTex=0;
-    Target flow;
+    GLuint vao=0,atlas=0,stars=0,flux=0,planck=0,visible=0,bufferTex=0;
+    Target flow,subpixels;
+    Program surface,volume,plasma;
+    Target diffuse,integral;
+    Scan haloKey{};
+    double haloRange=0;
+    int volumeRows=0,volumeDivisor=0;
+    void integrateVolume(const Scan& scan,double range,Target& target,int row=0,int rows=0);
+    void addVolume(const Scene& scene,const Scan& scan,Target& sensor);
+    static constexpr int edgeBatches=6;
+    int fineRows=0,edgePhase=0,sampleBudget=4,slow=0,settledFrames=0;
+    bool memoryLimited=false;
+    void refineSurface(const Scan& scan,bool changed);
     Program gas,radiance,bufferShade,refine,refineBuffer,down,up,develop,geodesic;
     Program collect,mark,subray;
     Target histogram,mask,parents,bundles;

@@ -4,7 +4,7 @@ layout(location=0) out vec4 color;
 uniform sampler2D source;
 uniform sampler2D scatter;
 uniform float exposure, optical, scatterNorm;
-uniform int upscale;
+uniform int upscale,thermal;
 #include "color.glsl"
 vec3 resample(){
     // Separable Catmull-Rom with the centre taps combined in hardware.
@@ -29,7 +29,13 @@ void main(){
     vec3 direct=upscale!=0?resample():texture(source,uv).rgb;
     vec3 v=direct;
     if(optical>0.)v=mix(direct,texture(scatter,uv).rgb*scatterNorm, optical);
-    vec3 s=develop(v*exposure);
+    v=max(v*exposure,vec3(0.));
+    vec3 s=develop(v);
+    if(thermal!=0){
+        vec3 rgb=v*(.28+1.57*v/(.036+v));
+        rgb=rgb/(1.+rgb);
+        s=mix(12.92*rgb,1.055*pow(rgb,vec3(1./2.4))-.055,greaterThan(rgb,vec3(.0031308)));
+    }
     float d=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
     color=vec4(s+(d-.5)/255.,1.);
 }
