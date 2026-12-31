@@ -4,6 +4,7 @@
 #include "orbit.hpp"
 #include "telescope.hpp"
 #include <deque>
+#include <future>
 #include <memory>
 
 namespace umbra {
@@ -77,6 +78,7 @@ struct App {
     SDL_Cursor* hand=nullptr;
     SDL_Cursor* crosshair=nullptr;
     fs::path exports;
+    std::future<void> writing;
     App(SDL_Window* window,bool allowCuda,bool hidden);
     ~App();
     void resize(int w,int h);
@@ -138,5 +140,5 @@ Str lengthLabel(double km);
 inline Str modelName(double a){return a==0?"Schwarzschild":"Kerr";}
 inline Str massClass(double m){return m<100?"Stellar mass":m<1.e5?"Intermediate mass":"Supermassive";}
 inline Point screenCoords(Point p,float h,float center){return {(p.x-center)*2/h,1-2*p.y/h};}
-inline constexpr const char* layersText[]={"Thermal","Frequency shift","Temperature","Image order","Light travel time"};
+inline constexpr const char* layersText[]={"Thermal","Frequency shift","Temperature","Image order","Light travel time","Visible light"};
 }

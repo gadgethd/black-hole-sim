@@ -2,7 +2,9 @@
 // Fragment counterpart of src/geodesic.cuh and src/integrate.cu.
 // Draw a fullscreen triangle to an unblended RGBA32F target at (0,0).
 // Compute the tetrad once on the host using gr::camera<float>.
+#ifndef UMBRA_REFINE
 layout(location=0) out vec4 hitData;
+#endif
 uniform vec3 uFront, uRight, uUp;
 uniform vec2 uResolution; // width, height
 uniform vec4 uLens;       // aspect, tanHalf, shiftX, shiftY
@@ -98,7 +100,8 @@ vec4 traceRay(vec3 d) {
     for (int i=0; i<uFlags.z; ++i) {
         float u = q.x;
         float freq2 = (1.3*K + abs(f.cubic)*u)*u;
-        float h = freq2 > stiff ? uDisk.z*inversesqrt(freq2) : maxH;
+        float freqHi = uFlags.x!=0 ? (6.0*K + abs(f.cubic)*u)*u : freq2;
+        float h = freqHi > stiff ? uDisk.z*inversesqrt(freqHi) : maxH;
         if (u > horizonU) {
             // Enforce the unique physical radial branch in the interior.
             float u2 = u*u, p = E + f.quad*u2;
@@ -168,13 +171,19 @@ vec4 traceRay(vec3 d) {
     return vec4(-1.0,0.0,0.0,0.0);
 }
 
-void main() {
-    vec2 uv = ((2.0*gl_FragCoord.xy/uResolution - 1.0)*vec2(uLens.x,1.0)
+vec4 tracePixel(vec2 position) {
+    vec2 uv = ((2.0*position/uResolution - 1.0)*vec2(uLens.x,1.0)
                + uLens.zw)*uLens.y;
     float q = dot(uv,uv);
     bool stereo = uFlags.y != 0;
     float r = stereo ? 1.0/(1.0+q) : inversesqrt(1.0+q);
     float f = stereo ? (1.0-q)*r : r;
     float s = stereo ? 2.0*r : r;
-    hitData = traceRay(f*uFront + s*(uv.x*uRight + uv.y*uUp));
+    return traceRay(f*uFront + s*(uv.x*uRight + uv.y*uUp));
 }
+
+#ifndef UMBRA_REFINE
+void main() {
+    hitData = tracePixel(gl_FragCoord.xy);
+}
+#endif

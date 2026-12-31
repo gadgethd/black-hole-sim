@@ -5,15 +5,7 @@ uniform sampler2D source;
 uniform sampler2D scatter;
 uniform float exposure, optical, scatterNorm;
 uniform int upscale;
-vec3 develop(vec3 v){
-    // Smooth shoulder, neutral black point. Map linear to display sRGB.
-    v=max(v,vec3(0.));
-    float peak=max(v.r,max(v.g,v.b));
-    if(peak>1.4)v*=(1.4+log(1.+peak-1.4))/peak;
-    v=v*(2.15*v+.041)/(v*(2.10*v+.71)+.14);
-    v=clamp(v,0.,1.);
-    return mix(12.92*v,1.055*pow(v,vec3(1./2.4))-.055,greaterThan(v,vec3(.0031308)));
-}
+#include "color.glsl"
 vec3 resample(){
     // Separable Catmull-Rom with the centre taps combined in hardware.
     vec2 sz=vec2(textureSize(source,0));

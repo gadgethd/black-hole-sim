@@ -95,6 +95,7 @@ void App::falling(){
     column(x+400,scientific(tides,3)+" g","Tidal stretch over 2 m",tides>1?warm:white);
     column(x+612,fmt("%.3f",state.ut),"KS time / proper time",white);
     auto back=wrapped(fall.look.yaw);
+    tool({W-406,bottom-53,41,41},Icon::Layers,"Observation layer  ·  V",[this]{setPane(Pane::Layers);},pane==Pane::Layers||sim.layer!=Layer::Thermal);
     button({W-355,bottom-53,154,41},std::abs(back)<pi*.5?"Look back":"Look ahead",Icon::Swap,
         [this]{key(SDL_SCANCODE_F,SDL_KMOD_NONE);},false,"Reverse the view  ·  F");
     button({W-188,bottom-53,156,41},"Parameters",Icon::Adjust,[this]{setPane(Pane::Parameters);},pane==Pane::Parameters);

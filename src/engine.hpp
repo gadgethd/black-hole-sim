@@ -42,8 +42,8 @@ struct View {
         return {forward,right*cr+up*sr,up*cr-right*sr,std::tan(fov*(stereo?.25:.5)),stereo};
     }
 };
-enum class Layer : int { Thermal, Shift, Temperature, Order, Delay };
-enum class Quality : int { Adaptive, Native, Precision };
+enum class Layer : int { Thermal, Shift, Temperature, Order, Delay, Visible };
+enum class Quality : int { Adaptive, Native, Precision, Settled };
 struct Scene {
     View view;
     double spin=.56, mass=4.3e6, edd=.07, outer=26.5, turbulence=1.16;
@@ -57,9 +57,10 @@ struct Scan {
     float step;
     int limit,width,height;
     float aspect,shiftX,shiftY;
+    int refine=0;
     bool same(const Scan& p) const {
         // Axisymmetry removes phi from the expensive part of the calculation.
-        return spin==p.spin && inner==p.inner && outer==p.outer && step==p.step
+        return refine==p.refine && spin==p.spin && inner==p.inner && outer==p.outer && step==p.step
             && limit==p.limit && width==p.width && height==p.height && aspect==p.aspect
             && shiftX==p.shiftX && shiftY==p.shiftY && view.r==p.view.r
             && view.theta==p.view.theta && view.rain==p.view.rain && view.stereo==p.view.stereo

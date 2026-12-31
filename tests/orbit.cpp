@@ -90,9 +90,14 @@ void schwarzschildAnalytic() {
 }
 
 // Independent check of the analytic tidal eigenvalues using the full
-// coordinate Riemann tensor. Differentiate the metric itself, in extended
-// precision. No Carter-frame, Weyl or tidal formulas enter this reference.
+// coordinate Riemann tensor. No Carter-frame, Weyl or tidal formulas
+// enter this reference. Use binary64 on both Mac architectures, as on
+// MSVC. Some virtual Intel Macs returned a nonfinite x87 quadrature.
+#if defined(__APPLE__)
+using Real = double;
+#else
 using Real = long double;
+#endif
 
 // Cross-check the whole exterior path by integrating in Boyer-Lindquist
 // coordinates with a different quadrature and transforming only at the end.
@@ -181,12 +186,12 @@ void curvature(const orbit::Plunge& plunge, double r) {
     Real gamma[4][4][4]{};
     for(int i=0; i<4; ++i) for(int j=0; j<4; ++j)
     for(int k=0; k<4; ++k) for(int e=0; e<4; ++e)
-        gamma[i][j][k] += 0.5L * inv[i][e] * (dg[e][j][k]+dg[e][k][j]-dg[j][k][e]);
+        gamma[i][j][k] += Real(0.5) * inv[i][e] * (dg[e][j][k]+dg[e][k][j]-dg[j][k][e]);
 
     Real tide[4][4]{};
     for(int i=0; i<4; ++i) for(int j=0; j<4; ++j)
     for(int k=0; k<4; ++k) for(int l=0; l<4; ++l) {
-        Real R = 0.5L * (d2g[i][l][k][j] + d2g[j][k][l][i]
+        Real R = Real(0.5) * (d2g[i][l][k][j] + d2g[j][k][l][i]
                          - d2g[i][k][l][j] - d2g[j][l][k][i]);
         for(int e=0; e<4; ++e) for(int f=0; f<4; ++f)
             R += g.g[e][f] * (gamma[e][j][k]*gamma[f][i][l] - gamma[e][j][l]*gamma[f][i][k]);

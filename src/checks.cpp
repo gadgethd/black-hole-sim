@@ -3,6 +3,7 @@
 #include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <chrono>
 
 namespace umbra {
 namespace {
@@ -98,11 +99,34 @@ void verifyControls(App& a){
     click(a.W*.5f-6,46);require(a.mode==Mode::Fall,"Fall tab");
     click(a.W*.73f,a.H-51);require(a.paused&&a.fall.progress>.68&&a.fall.distant.valid,"Plunge scrub and synchronization");
     click(75,130);require(a.sim.mass==10,"Mass selection");
+    auto before=a.fall.camera().fov;
+    key(SDL_SCANCODE_P);
+    click(a.W-90,407);require(!a.fall.autoLens&&std::abs(a.fall.camera().fov-before)<1.e-12,"Locking the lens");
+    key(SDL_SCANCODE_ESCAPE);
     key(SDL_SCANCODE_3);require(a.mode==Mode::Lab,"Lab mode");
     click(a.center()-30,a.H*.48f);require(a.lab.x<0&&a.lab.y>0,"Probe selection");
     click(a.W-25-a.railWidth()*.5f,126);require(a.lab.tab==Instrument::Orbits,"Orbits tab");
     click(a.W-85,126);require(a.lab.tab==Instrument::Spacetime,"Spacetime tab");
     key(SDL_SCANCODE_V);require(a.sim.layer==Layer::Shift,"Change layer");
+    // Exercise both export formats in an isolated, disposable directory.
+    const auto exports=a.exports;
+    auto id=std::chrono::steady_clock::now().time_since_epoch().count();
+    auto scratch=fs::temp_directory_path()/("umbra-check-"+std::to_string(id));
+    require(fs::create_directory(scratch),"Creating the capture test directory");
+    a.exports=scratch;
+    a.exportRay();
+    key(SDL_SCANCODE_F12);
+    require(a.writing.valid(),"Starting the PNG worker");
+    a.writing.get();
+    bool png=false,csv=false;
+    for(const auto& f:fs::directory_iterator(scratch)){
+        if(f.path().extension()==".png")png=f.file_size()>1024;
+        if(f.path().extension()==".csv")csv=f.file_size()>160;
+        fs::remove(f.path());
+    }
+    a.exports=exports;
+    fs::remove(scratch);
+    require(png&&csv,"Screenshot and ray exports");
     key(SDL_SCANCODE_1);key(SDL_SCANCODE_H);require(!a.hud,"Hide interface");key(SDL_SCANCODE_H);
     key(SDL_SCANCODE_F);require(a.manual,"Free flight");
     a.move({1.,.2,.3},.25);step();require(a.sim.view.r<40,"Free flight translation");
@@ -113,7 +137,7 @@ void verifyControls(App& a){
 void benchmark(App& a,int n,const Str& name,bool present,const fs::path& file){
     std::vector<double> wall,kernel,shading;
     int utilSamples=0,peakDevice=0,peakApp=0,peakUtil=0;
-    double util=0,minScale=1,avgScale=0;
+    double util=0,minScale=100,avgScale=0;
     const bool fall=name=="fall",idle=name=="stationary";
     a.setMode(fall?Mode::Fall:Mode::Explore);a.paused=true;
     auto base=a.sim;

@@ -19,7 +19,7 @@ struct GpuMeter {
     float poll(bool sync=false);
 };
 struct OpticalPath {
-    Target transfer,light,display;
+    Target transfer,light,display,oversampled;
     Target blur[8];
     Scan previous{};
     bool valid=false;
@@ -30,9 +30,10 @@ struct RenderStats {
     bool traced=false;
 };
 struct Render {
-    GLuint vao=0,atlas=0,flux=0,planck=0,bufferTex=0;
+    GLuint vao=0,atlas=0,flux=0,planck=0,visible=0,bufferTex=0;
     Target flow;
-    Program gas,radiance,bufferShade,down,up,develop,geodesic;
+    Program gas,radiance,bufferShade,refine,refineBuffer,down,up,develop,geodesic;
+    int maxSize=0;
     GpuMeter traceMeter,shadeMeter;
     OpticalPath primary,remote;
     disk::DiskTable table;
@@ -55,5 +56,13 @@ struct Render {
     std::vector<RayValue> readback(const Scan& scan,bool gpu);
     void present();
 };
-void savePNG(const fs::path& path,const Target& image);
+// Only the initial readback touches the GL context. The pixel buffer
+// owns all its data, so it is safe to encode it on another thread.
+struct Snapshot {
+    int w,h;
+    std::vector<unsigned char> pixels;
+    explicit Snapshot(const Target& image);
+    void write(const fs::path& path) const;
+};
+inline void savePNG(const fs::path& path,const Target& image){ Snapshot(image).write(path); }
 }

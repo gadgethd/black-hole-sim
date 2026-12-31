@@ -296,7 +296,10 @@ GR_INLINE Hit<T> trace(const Camera<T>& c, Vec3<T> d, T inner, T outer,
         // has a constant Mino step because u reaches zero at infinity.
         const T u = b.q.u;
         const T freq2 = (T(1.3) * f.K + absval(f.cubic) * u) * u;
-        T h = freq2 > f.stiff ? hAngle * invroot(freq2) : maxH;
+        // Rays launched in the rain frame can linger near a high-spin
+        // turning point. Resolve the 6 K u radial force derivative there.
+        const T freqHi = c.rain ? (T(6)*f.K + absval(f.cubic)*u)*u : freq2;
+        T h = freqHi > f.stiff ? hAngle * invroot(freqHi) : maxH;
         if (u > c.horizonU) {
             // Between the horizons all past-directed physical rays move
             // toward increasing r. Enforce Carter's first integral on

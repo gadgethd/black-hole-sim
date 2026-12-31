@@ -240,7 +240,7 @@ void App::key(SDL_Scancode k,SDL_Keymod mods){
     case SDL_SCANCODE_O:if(mode!=Mode::Fall)autoOrbit=!autoOrbit;break;
     case SDL_SCANCODE_G:grid=!grid;break;
     case SDL_SCANCODE_P:hud=true;setPane(Pane::Parameters);break;
-    case SDL_SCANCODE_V:sim.layer=Layer((int(sim.layer)+1)%5);hint(layersText[int(sim.layer)]);break;
+    case SDL_SCANCODE_V:sim.layer=Layer((int(sim.layer)+1)%int(std::size(layersText)));hint(layersText[int(sim.layer)]);break;
     case SDL_SCANCODE_MINUS:case SDL_SCANCODE_EQUALS:{
         int d=k==SDL_SCANCODE_MINUS?-1:1;
         if(mode==Mode::Fall)speed=clamp(speed+d,0,5);
@@ -314,6 +314,10 @@ void App::handle(const SDL_Event& e){
     }
 }
 void App::update(double dt,bool instant){
+    if(writing.valid()&&writing.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{writing.get();hint("Saved to Pictures / Umbra");}
+        catch(const std::exception&){hint("Could not save the image");}
+    }
     double raw=dt;dt=std::min(.1,dt);total+=dt;delta=dt;
     bool runningFall=mode==Mode::Fall&&!paused&&fall.progress<fallLimit;
     read.tick(raw,renderer.stats,quality,runningFall||total-lastMove<.2);
@@ -348,7 +352,8 @@ void App::update(double dt,bool instant){
     if(mode==Mode::Fall){
         shown.view=fall.camera();shown.time=fall.local.tKS;
         double r=fall.local.r;
-        shown.exposure-=std::log2(1.+10./(r*r))+1.24*r/(r+.6);
+        if(sim.layer==Layer::Thermal)
+            shown.exposure-=std::log2(1.+10./(r*r))+1.24*r/(r+.6);
     }
     double target=reserved();
     slide=instant?target:mix(slide,target,1.-std::exp(-dt*17.));
@@ -356,7 +361,7 @@ void App::update(double dt,bool instant){
     if(total-lastSensor>.45){lastSensor=total;renderer.sensors();}
     bool motion=runningFall||total-lastMove<.24||slide!=target;
     float renderScale=quality==Quality::Adaptive&&motion?read.scale:1;
-    Quality q=quality==Quality::Adaptive&&!motion?Quality::Precision:quality;
+    Quality q=quality==Quality::Adaptive&&!motion?Quality::Settled:quality;
     active=renderer.prepare(shown,width,height,renderScale,q,float(slide)/H,0);
 }
 void App::draw(){
@@ -365,7 +370,7 @@ void App::draw(){
     }
     if(mode==Mode::Fall&&hud){
         auto& obs=fall.distant;
-        Scene external=sim;external.layer=Layer::Thermal;
+        Scene external=sim;external.layer=sim.layer==Layer::Visible?Layer::Visible:Layer::Thermal;
         external.view={obs.r,obs.theta,obs.phi,0,0,0,obs.fov,false,false};
         external.time=obs.observerKS;
         int iw=std::max(384,int(std::round(307*px))),ih=int(std::round(iw/1.75));
@@ -381,12 +386,13 @@ void App::draw(){
 }
 void App::saveFrame(bool withHud){
     try{
+        if(writing.valid()){hint("Still saving the previous frame");return;}
         auto now=std::chrono::system_clock::now();
         auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
         auto name="Umbra-"+std::to_string(ms)+(withHud?"-instruments.png":".png");
-        savePNG(exports/name,renderer.primary.display);
-        hint("Saved to Pictures / Umbra");
-        std::cout<<"Saved "<<name<<"\n";
+        writing=std::async(std::launch::async,
+            [path=exports/name,frame=Snapshot(renderer.primary.display)]{frame.write(path);});
+        hint("Saving frame…");
     }catch(const std::exception& e){hint(e.what());}
 }
 }

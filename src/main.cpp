@@ -32,7 +32,7 @@ void usage(){
         [--preset 0..5] [--mass SOLAR] [--spin -0.998..0.998] [--radius M]
         [--theta DEG] [--phi DEG] [--roll DEG] [--fov DEG] [--yaw DEG]
         [--time M] [--outer M] [--no-disc] [--sky GAIN] [--ev STOPS]
-        [--layer thermal|shift|temperature|order|delay] [--stats] [--paused]
+        [--layer thermal|shift|temperature|order|delay|visible] [--stats] [--paused]
         [--capture IMAGE.png] [--clean] [--frames N] [--list-displays]
         [--validate] [--test-controls] [--gallery DIRECTORY]
         [--benchmark N] [--scenario motion|stationary|fall] [--profile FILE.csv]
@@ -77,7 +77,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--mode")o.mode=Mode(index({"explore","fall","lab"}));
         else if(arg=="--lab"){o.mode=Mode::Lab;o.tool=Instrument(index({"ray","orbit","time"}));}
         else if(arg=="--panel")o.pane=Pane(index({"none","parameters","settings","presets","playback","help","layers"}));
-        else if(arg=="--layer")o.layer=Layer(index({"thermal","shift","temperature","order","delay"}));
+        else if(arg=="--layer")o.layer=Layer(index({"thermal","shift","temperature","order","delay","visible"}));
         else if(arg=="--size"){
             auto size=next();char tail;
             if(std::sscanf(size.c_str(),"%dx%d%c",&o.w,&o.h,&tail)!=2||o.w<320||o.h<180||o.w>8192||o.h>8192||size_t(o.w)*o.h>36000000)
@@ -213,7 +213,7 @@ void apply(App& a,const Options& o){
     a.setMode(o.mode);
     if(o.mode==Mode::Fall){a.fall=Flight(s.spin);a.fall.seek(o.progress);}
     auto& view=o.mode==Mode::Fall?a.fall.look:s.view;
-    if(o.fov>0){view.fov=std::min(o.mode==Mode::Fall?245.:125.,o.fov)*rad;a.fall.autoLens=false;}
+    if(o.fov>0){view.fov=(o.mode==Mode::Fall?clamp(o.fov,34.,245.):std::min(125.,o.fov))*rad;a.fall.autoLens=false;}
     view.yaw=o.yaw*rad;
     if(o.roll<360)view.roll=o.roll*rad;
     s.layer=o.layer;a.lab.tab=o.tool;a.quality=o.quality;

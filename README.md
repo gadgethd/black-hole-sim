@@ -4,7 +4,7 @@ A native desktop black hole simulator for Linux, Windows and macOS. Fly around a
 
 ![Explore view with a near-edge-on disc](screenshots/explore.jpg)
 
-Umbra integrates Kerr null geodesics on the GPU. Spin zero gives Schwarzschild. The disk, its multiple images and the lensed Milky Way all share the same photon paths. CUDA and OpenGL share device memory on an NVIDIA Linux build. A portable OpenGL 4.1 renderer runs the same equations without CUDA. The application works offline.
+Umbra integrates Kerr null geodesics on the GPU. Spin zero gives Schwarzschild. The disc, its multiple images and the lensed Milky Way all share the same photon paths. CUDA and OpenGL share device memory on an NVIDIA Linux build. A portable OpenGL 4.1 renderer runs the same equations without CUDA. The application works offline.
 
 ## First flight
 
@@ -58,12 +58,19 @@ The helper also detects `nvcc` automatically. Pass `--portable` to compare the O
 
 See [native build and packaging instructions](scripts/README.md) for Windows x64, Apple silicon and Intel Macs. The portable backend needs a working OpenGL 4.1 core driver. macOS packages use ad hoc signing and have no Apple notarization.
 
+## Sampling and color
+
+**Adaptive** targets 60 frames per second. It spends extra rays near silhouettes, high image orders and rapid changes in the source location. The GPU uses a finer integration step when the camera settles. Rotation about the spin axis, time, exposure and temperature can change without recalculating the primary light paths. On CUDA the extra samples also stay in GPU memory. **Native** uses one geodesic per display pixel. **Precision** uses fine integration and a 2 × 2 primary grid per pixel up to 4K on supported devices, with further local refinement. Use Precision for stills.
+
+Press **V** to cycle through the thermal, frequency shift, temperature, image order, light travel time and visible light layers. The last one integrates the disc spectrum from 360 to 830 nm with an approximation of the CIE 1931 standard observer. It uses relative photographic exposure. The color scale in each measurement layer shares its shader with the corresponding legend.
+
 ## Experiments and validation
 
 ```sh
 ctest --test-dir build --output-on-failure
 ./bin/umbra --validate --test-controls
 ./bin/umbra --capture shadow.png --clean --size 3840x2160 --spin 0 --no-disc
+./bin/umbra --capture visible.png --layer visible --clean --quality precision --size 3840x2160
 ./bin/umbra --capture horizon.png --mode fall --progress 0.68 --size 3840x2160
 ./bin/umbra --benchmark 600 --size 3840x2160 --quality native --scenario motion --profile motion.csv
 ./bin/umbra --benchmark 600 --present --fullscreen --scenario fall --profile plunge.csv
@@ -82,6 +89,7 @@ The simulation ends before the inner horizon of a rotating hole or at a finite n
 - [Ray equations, charts and accuracy](docs/geodesics-research.md)
 - [Infall, tidal forces and receiver timing](docs/plunge-research.md)
 - [Radiance, temperature and image order](docs/radiance-research.md)
+- [Visible spectra and photometry tests](docs/photometry.md)
 
 Visual and scientific references include [NASA Goddard’s disc simulation](https://science.nasa.gov/svs/black-hole-accretion-disk-visualization/), [NASA’s plunge](https://science.nasa.gov/universe/black-holes/supermassive-black-holes/new-nasa-black-hole-visualization-takes-viewers-beyond-the-brink/) and [James, von Tunzelmann, Franklin and Thorne on DNGR](https://arxiv.org/abs/1502.03808). Umbra uses its own numerical implementation and sampled filtering.
 

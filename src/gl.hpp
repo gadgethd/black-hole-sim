@@ -81,6 +81,17 @@ struct Program {
             const auto name=i?frag:vert;
             auto src=readFile(root/"shaders"/name);
             if(i&&!defines.empty())src.insert(src.find('\n')+1,defines+"\n");
+            // GLSL 4.10 lacks a native include directive. Expand only the
+            // shared shader modules shipped alongside this executable.
+            for(const char* module:{"color.glsl","geodesic.frag"}){
+                std::string token=std::string("#include \"")+module+"\"";
+                auto at=src.find(token);
+                if(at!=std::string::npos){
+                    auto part=readFile(root/"shaders"/module);
+                    if(part.rfind("#version",0)==0)part.erase(0,part.find('\n')+1);
+                    src.replace(at,token.size(),part);
+                }
+            }
             GLuint shader=glCreateShader(i?GL_FRAGMENT_SHADER:GL_VERTEX_SHADER);
             const char* code=src.c_str();
             glShaderSource(shader,1,&code,nullptr);glCompileShader(shader);

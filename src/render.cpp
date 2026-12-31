@@ -1,5 +1,6 @@
 #include "render.hpp"
 #include "geodesic.cuh"
+#include "photometry.hpp"
 #include <algorithm>
 #include <iostream>
 #include <png.h>
@@ -28,39 +29,17 @@ void loadSky(GLuint& texId){
     }
     throw std::runtime_error("This GPU cannot sample the 8192 x 4096 sky atlas.");
 }
-// Wyman, Sloan and Shirley (JCGT 2013), piecewise Gaussian CIE matching
-// functions. Integrate Planck radiance at 2 nm spacing and normalize Y.
-V blackbody(double t){
-    V xyz{};
-    for(int nm=360;nm<=830;nm+=2){
-        auto lobe=[&](double peak,double low,double high){
-            return std::exp(-.5*sq((nm-peak)*(nm<peak?low:high)));
-        };
-        V cie{
-            .362*lobe(442.,.0624,.0374)+1.056*lobe(599.8,.0264,.0323)-.065*lobe(501.1,.049,.0382),
-            .821*lobe(568.8,.0213,.0247)+.286*lobe(530.9,.0613,.0322),
-            1.217*lobe(437.,.0845,.0278)+.681*lobe(459.,.0385,.0725)
-        };
-        double radiance=std::pow(550./nm,5)/std::expm1(1.438776877e7/(nm*t));
-        xyz=xyz+cie*radiance;
-    }
-    V rgb{3.2406*xyz.x-1.5372*xyz.y-.4986*xyz.z,
-          -.9689*xyz.x+1.8758*xyz.y+.0415*xyz.z,
-          .0557*xyz.x-.2040*xyz.y+1.0570*xyz.z};
-    rgb={std::max(rgb.x,0.),std::max(rgb.y,0.),std::max(rgb.z,0.)};
-    return rgb*(1./dot(rgb,{.2126,.7152,.0722}));
-}
 void initSpectrum(GLuint& id){
     std::array<float,3*1024> lut{};
     for(int i=0;i<1024;i++){
-        auto c=blackbody(800+19200.*(i+.5)/1024.);
-        lut[i*3]=float(c.x);lut[i*3+1]=float(c.y);lut[i*3+2]=float(c.z);
+        auto c=photometry::chromaticity(800+19200.*(i+.5)/1024.);
+        lut[i*3]=float(c[0]);lut[i*3+1]=float(c[1]);lut[i*3+2]=float(c[2]);
     }
     glGenTextures(1,&id);tex(0,id,GL_TEXTURE_1D);params(GL_TEXTURE_1D);
     glTexImage1D(GL_TEXTURE_1D,0,GL_RGB16F,1024,0,GL_RGB,GL_FLOAT,lut.data());
 }
 void samplers(const Program& p){
-    p.use();p.i("skymap",0);p.i("flow",1);p.i("flux",2);p.i("planck",3);p.i("transfer",4);
+    p.use();p.i("skymap",0);p.i("flow",1);p.i("flux",2);p.i("planck",3);p.i("transfer",4);p.i("visibleLut",5);
 }
 }
 GpuMeter::GpuMeter(){glGenQueries(count,q);}
@@ -88,6 +67,7 @@ float GpuMeter::poll(bool sync){
     return last;
 }
 Render::Render(bool allowCuda){
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxSize);
     glGenVertexArrays(1,&vao);glBindVertexArray(vao);
     glDisable(GL_DITHER);glDisable(GL_MULTISAMPLE);
     glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);
@@ -120,12 +100,24 @@ Render::Render(bool allowCuda){
     glGenerateMipmap(GL_TEXTURE_2D);params(GL_TEXTURE_2D,GL_LINEAR_MIPMAP_LINEAR,GL_REPEAT);
     ensureGL("Flow generation");
     loadSky(atlas);
+    if(SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")||
+       SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic")){
+        GLfloat supported=1;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT,&supported);
+        for(GLuint id:{flow.id,atlas}){
+            tex(0,id);
+            glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MAX_ANISOTROPY_EXT,std::min(4.f,supported));
+        }
+    }
     initSpectrum(planck);
+    glGenTextures(1,&visible);tex(5,visible,GL_TEXTURE_1D);params(GL_TEXTURE_1D);
+    glTexImage1D(GL_TEXTURE_1D,0,GL_RGB32F,photometry::size,0,GL_RGB,GL_FLOAT,photometry::table().data());
     glGenTextures(1,&flux);tex(0,flux,GL_TEXTURE_1D);params(GL_TEXTURE_1D);
     glTexImage1D(GL_TEXTURE_1D,0,GL_R32F,disk::DiskTable::size,0,GL_RED,GL_FLOAT,nullptr);
     ensureGL("Radiance tables");
 }
 Render::~Render(){
+    glDeleteTextures(1,&visible);
     glDeleteTextures(1,&atlas);glDeleteTextures(1,&planck);glDeleteTextures(1,&flux);
     glDeleteTextures(1,&bufferTex);glDeleteVertexArrays(1,&vao);
 }
@@ -149,13 +141,16 @@ void Render::updateTable(const Scene& scene){
 }
 Scan Render::prepare(const Scene& s,int w,int h,float scale,Quality quality,float dx,float dy) const{
     int W=std::max(1,int(std::lround(w*scale))),H=std::max(1,int(std::lround(h*scale)));
-    float step=quality==Quality::Precision?.05f:quality==Quality::Native?.09f:.112f;
-    return {s.view,s.spin,disk::isco(s.spin),s.disk?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy};
+    const bool fine=quality==Quality::Precision||quality==Quality::Settled;
+    if(quality==Quality::Precision&&std::max(W,H)<=maxSize/2&&size_t(W)*H<=9437184){
+        W*=2;H*=2;
+    }
+    float step=fine?.05f:quality==Quality::Native?.09f:.112f;
+    int refineCount=fine?(cuda?4:quality==Quality::Precision?2:1):
+        (quality==Quality::Adaptive&&scale>.99f?1:0);
+    return {s.view,s.spin,disk::isco(s.spin),s.disk?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy,refineCount};
 }
-void Render::traceGL(const Scan& s,Target& dst){
-    if(!geodesic.id)geodesic.load("geodesic.frag");
-    dst.size(s.width,s.height,GL_RGBA32F,GL_NEAREST);dst.bind();
-    const auto& p=geodesic;p.use();
+static void setCamera(const Program& p,const Scan& s){
     auto f=s.view.axes();
     auto c=gr::camera(float(s.view.r),float(s.spin),float(s.view.theta),0.f,s.view.rain);
     p.f("uFront",f.forward.x,f.forward.y,f.forward.z);p.f("uRight",f.right.x,f.right.y,f.right.z);
@@ -165,6 +160,12 @@ void Render::traceGL(const Scan& s,Target& dst){
     p.f("uRates",c.E0,c.Eslope,c.u0,c.uSlope);p.f("uStart",c.startShift.phi,c.startShift.time,c.phi);
     p.f("uDisk",s.inner,s.outer,s.step);
     glUniform3i(p.loc("uFlags"),s.view.rain,s.view.stereo,s.limit);
+}
+void Render::traceGL(const Scan& s,Target& dst){
+    if(!geodesic.id)geodesic.load("geodesic.frag");
+    dst.size(s.width,s.height,GL_RGBA32F,GL_NEAREST);dst.bind();
+    const auto& p=geodesic;p.use();
+    setCamera(p,s);
     triangle();
 }
 const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool telescope){
@@ -177,7 +178,7 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
     if(changed){
 #ifdef UMBRA_CUDA
         if(useCuda){
-            device->allocate(size_t(w)*h);
+            device->allocate(std::max(size_t(w)*h,size_t(W)*H));
             device->trace(s);
             tex(4,bufferTex,GL_TEXTURE_BUFFER);
             glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,device->buffer());
@@ -192,21 +193,50 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
     }
     if(!telescope)shadeMeter.start();
     updateTable(scene);
-    path.light.size(W,H);
-    path.light.bind();
-    auto& p=useCuda?bufferShade:radiance;
-    p.use();tex(0,atlas);tex(1,flow.id);tex(2,flux,GL_TEXTURE_1D);tex(3,planck,GL_TEXTURE_1D);
-    if(useCuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,path.transfer.id);
-    double temperature=disk::temperature(table.peak,scene.mass,scene.edd,scene.spin);
-    p.i("width",W);p.i("layer",int(scene.layer));p.f("spin",scene.spin);p.f("inner",table.inner);
-    p.f("outer",table.outer);p.f("invDx",table.inv_dx);p.f("peakQ",table.peak);p.f("peakT",temperature);
-    p.f("tNow",scene.time);p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
-    p.f("skyGain",scene.sky);p.f("diskGain",2.55*scene.edd/.07);
-    // Auto-range the spectral instrument for the tremendous range of
-    // mass scales. Mass-specific surface temperatures remain in kelvin.
-    p.f("tempScale",4620.0/disk::temperature(table.peak,scene.mass,.07,scene.spin));
-    triangle();
-    float opt=scene.layer==Layer::Thermal?float(scene.optics)*.45f:0.f;
+    const bool multi=W>w||H>h;
+    auto& output=multi?path.oversampled:path.light;
+    output.size(W,H);output.bind();
+    auto shade=[&](const Program& p,bool local){
+        p.use();tex(0,atlas);tex(1,flow.id);tex(2,flux,GL_TEXTURE_1D);tex(3,planck,GL_TEXTURE_1D);
+        if(useCuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,path.transfer.id);
+        tex(5,visible,GL_TEXTURE_1D);
+        double temperature=disk::temperature(table.peak,scene.mass,scene.edd,scene.spin);
+        p.i("width",W);p.i("layer",int(scene.layer));p.f("spin",scene.spin);p.f("inner",table.inner);
+        p.f("outer",table.outer);p.f("invDx",table.inv_dx);p.f("peakQ",table.peak);p.f("peakT",temperature);
+        p.f("tNow",scene.time);p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
+        p.f("skyGain",scene.sky);p.f("diskGain",2.55*scene.edd/.07);
+        // Auto-range the spectral instrument for the tremendous range of
+        // mass scales. Mass-specific surface temperatures remain in kelvin.
+        double reference=disk::temperature(table.peak,scene.mass,.07,scene.spin);
+        p.f("tempScale",4065.6/reference);
+        p.f("visibleGain",.65*photometry::inverse_y(reference));
+        if(local){
+            if(useCuda)p.i("mapBase",W*H);
+            else{setCamera(p,s);p.i("subdivisions",s.refine);}
+        }
+        triangle();
+    };
+    shade(useCuda?bufferShade:radiance,false);
+    if(s.refine>0){
+        auto& program=useCuda?refineBuffer:refine;
+        if(!program.id){
+            std::string flags="#define UMBRA_REFINE 1\n";
+            if(useCuda)flags+="#define CUDA_MAP 1\n";
+            program.load("radiance.frag","screen.vert",flags);
+            samplers(program);
+        }
+        shade(program,true);
+    }
+    if(multi){
+        // Exact box average at two times the linear display resolution.
+        path.light.size(w,h);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,output.fb);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,path.light.fb);
+        glBlitFramebuffer(0,0,W,H,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        W=w;H=h;
+    }
+    const bool photograph=scene.layer==Layer::Thermal||scene.layer==Layer::Visible;
+    float opt=photograph?float(scene.optics)*.45f:0.f;
     float norm=0.f;
     constexpr float weight=1.115f;
     if(opt>0){
@@ -230,7 +260,7 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
     develop.use();tex(0,path.light.id);tex(1,path.blur[0].id);
     develop.f("optical",opt);develop.f("scatterNorm",norm>0?1.f/norm:0.f);
     develop.i("upscale",int(W!=w||H!=h));
-    develop.f("exposure",scene.layer==Layer::Thermal?std::exp2(scene.exposure):1.f);
+    develop.f("exposure",photograph?std::exp2(scene.exposure):1.f);
     triangle();
     if(!telescope){shadeMeter.finish();measure(false);}
     ensureGL("Rendering");
@@ -256,22 +286,33 @@ std::vector<RayValue> Render::readback(const Scan& scan,bool gpu){
     ensureGL("Reading transfer map");
     return v;
 }
-void savePNG(const fs::path& path,const Target& image){
-    std::vector<unsigned char> bytes(size_t(image.w)*image.h*4);
+Snapshot::Snapshot(const Target& image):w(image.w),h(image.h),pixels(size_t(w)*h*4){
     image.bind();
-    glReadPixels(0,0,image.w,image.h,GL_RGBA,GL_UNSIGNED_BYTE,bytes.data());
-    for(size_t i=3;i<bytes.size();i+=4)bytes[i]=255;
+    glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+    ensureGL("Frame capture");
+}
+void Snapshot::write(const fs::path& path)const{
     if(!path.parent_path().empty())fs::create_directories(path.parent_path());
-    png_image out{};out.version=PNG_IMAGE_VERSION;out.width=image.w;out.height=image.h;
-    out.format=PNG_FORMAT_RGBA;
-    png_alloc_size_t n=0;
-    if(!png_image_write_to_memory(&out,nullptr,&n,0,bytes.data(),-4*image.w,nullptr))
-        throw std::runtime_error(out.message);
-    std::vector<unsigned char> file(n);
-    if(!png_image_write_to_memory(&out,file.data(),&n,0,bytes.data(),-4*image.w,nullptr))
-        throw std::runtime_error(out.message);
+    FILE* file=nullptr;
+#if defined(_MSC_VER)
+    _wfopen_s(&file,path.c_str(),L"wb");
+#elif defined(_WIN32)
+    file=_wfopen(path.c_str(),L"wb");
+#else
+    file=std::fopen(path.c_str(),"wb");
+#endif
+    if(!file)throw std::runtime_error("Could not create the image.");
+    png_image out{};
+    out.version=PNG_IMAGE_VERSION;out.width=w;out.height=h;
+    out.format=PNG_FORMAT_RGB;out.flags=PNG_IMAGE_FLAG_FAST;
+    // Compositing the HUD can leave fractional alpha in the attachment.
+    // Save the final opaque color with no desktop or camera metadata.
+    std::vector<unsigned char> rgb(size_t(w)*h*3);
+    for(size_t i=0,j=0;i<pixels.size();i+=4){
+        rgb[j++]=pixels[i];rgb[j++]=pixels[i+1];rgb[j++]=pixels[i+2];
+    }
+    bool ok=png_image_write_to_stdio(&out,file,0,rgb.data(),-3*w,nullptr)!=0;
     png_image_free(&out);
-    if(!std::ofstream(path,std::ios::binary).write(reinterpret_cast<const char*>(file.data()),std::streamsize(n)))
-        throw std::runtime_error("Could not save the image.");
+    if(std::fclose(file)||!ok)throw std::runtime_error("Could not save the image.");
 }
 }

@@ -161,7 +161,7 @@ $$
 
 Then $q_1=q+hv+h^2(f_0+2f_m)/6$ and $v_1=v+h(f_0+4f_m+f_1)/6$. Simpson quadrature of the clock and azimuth rates uses $v_m=v+h(5f_0+8f_m-f_1)/24$ for the midpoint. Cubic Hermite interpolation and two Newton corrections locate equatorial and sky crossings within the step. For a fractional step the rate integral uses the antiderivative of the quadratic through the three samples.
 
-The nominal input step is an angular scale. Outside the horizon, the Mino step divides this scale by the square root of the larger of $J^2+2a^2E^2+E^2/2$ and $1.3 K u+2a^2|Q|u^2$. The interior uses a separate positive scale to control the fractional change in inverse radius. These are numerical heuristics. Reducing the angular step and raising the ray budget are both important near the critical curve.
+The nominal input step is an angular scale. Outside the horizon, the Mino step divides this scale by the square root of the larger of $J^2+2a^2E^2+E^2/2$ and $1.3 K u+2a^2|Q|u^2$. Rays from the plunging camera use $6K u$ in place of $1.3K u$ in the exterior to account for the radial force derivative. The interior uses a separate positive scale to control the fractional change in inverse radius. These are numerical heuristics. Reducing the angular step and raising the ray budget are both important near the critical curve.
 
 ## Frequency and radiance
 

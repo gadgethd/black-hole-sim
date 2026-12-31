@@ -10,6 +10,7 @@
 #include "geodesic.cuh"
 #include <cstdio>
 #include <stdexcept>
+#include <memory>
 
 namespace umbra {
 namespace {
@@ -23,12 +24,10 @@ struct Projection {
     float scale,aspect,dx,dy;
     int width,height,stereo;
 };
-// One entry per screen sample. The map is reusable when only the time,
-// exposure, azimuth or thermodynamics change. No host-side pixel copies.
-__global__ void integrate(float4* __restrict__ out, gr::Camera<float> camera, Projection lens,
-                          float inner,float outer,float step,int limit) {
-    int x=blockIdx.x*blockDim.x+threadIdx.x, y=blockIdx.y*blockDim.y+threadIdx.y;
-    if(x>=lens.width||y>=lens.height) return;
+// A ray is located by pixel-center coordinates, including fractional
+// offsets for the subpixel quadrature at a caustic or a silhouette.
+__device__ __forceinline__ float4 integrateRay(float x,float y,gr::Camera<float> camera,
+        Projection lens,float inner,float outer,float step,int limit) {
     float u=((2.0f*x+1.0f)/lens.width-1.0f)*lens.aspect+lens.dx;
     float v=(2.0f*y+1.0f)/lens.height-1.0f+lens.dy;
     u*=lens.scale; v*=lens.scale;
@@ -48,7 +47,60 @@ __global__ void integrate(float4* __restrict__ out, gr::Camera<float> camera, Pr
         value=make_float4(h.r,phi+8.f*h.order,h.dt,h.g);
     }
     if(h.kind==2) value=make_float4(h.sky.x,h.sky.y,h.sky.z,-h.g);
-    out[y*lens.width+x]=value;
+    return value;
+}
+__global__ void integrate(float4* __restrict__ out,gr::Camera<float> camera,Projection lens,
+                          float inner,float outer,float step,int limit) {
+    int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
+    if(x<lens.width&&y<lens.height)
+        out[y*lens.width+x]=integrateRay(x,y,camera,lens,inner,outer,step,limit);
+}
+
+// Compact sharp changes in the transfer map on the device. The selected
+// samples can be reused across changes to azimuth, time or disk heating.
+__device__ __forceinline__ bool split(float4 a,float4 b){
+    if((a.w>0.f)!=(b.w>0.f)||(a.w<0.f)!=(b.w<0.f))return true;
+    if(a.w<0.f)return a.x*b.x+a.y*b.y+a.z*b.z<.999f;
+    if(a.w==0.f)return false;
+    if(nearbyintf(a.y/8.f)!=nearbyintf(b.y/8.f))return true;
+    float angle=fabsf(a.y-b.y);
+    return fabsf(a.x-b.x)>.036f*fminf(a.x,b.x)||fminf(angle,6.28318530718f-angle)>.058f;
+}
+__global__ void selectBundles(const float4* __restrict__ data,unsigned* __restrict__ queue,
+        int w,int h,unsigned capacity){
+    int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
+    if(x>=w||y>=h)return;
+    int p=y*w+x;
+    float4 c=data[p];
+    if((c.w>0.f&&nearbyintf(c.y/8.f)>=2.f)||
+       (x>0&&split(c,data[p-1]))||(x+1<w&&split(c,data[p+1]))||
+       (y>0&&split(c,data[p-w]))||(y+1<h&&split(c,data[p+w]))){
+        unsigned rank=atomicAdd(queue,1u);
+        if(rank<capacity/4)queue[1+rank]=p;
+    }
+}
+__global__ void refineBundles(float4* __restrict__ data,const unsigned* __restrict__ queue,
+        unsigned capacity,gr::Camera<float> camera,Projection lens,float inner,float outer,
+        float step,int limit,unsigned divisions){
+    unsigned count=queue[0];
+    if(!count||count>capacity/4)return;
+    while(divisions>1&&count>capacity/(4*divisions*divisions))divisions>>=1;
+    unsigned samples=4*divisions*divisions;
+    int n=lens.width*lens.height;
+    float* lookup=reinterpret_cast<float*>(data+n);
+    float4* results=data+n+(n+3)/4;
+    for(unsigned i=blockIdx.x*blockDim.x+threadIdx.x;i<count*samples;i+=blockDim.x*gridDim.x){
+        int p=queue[1+i/samples];
+        unsigned j=i%samples;
+        int x=p%lens.width,y=p/lens.width;
+        unsigned bx=(j/4)%divisions,by=(j/4)/divisions;
+        float d=.5f/divisions;
+        float dx=(2*bx+(j&1)+.5f)*d-.5f,dy=(2*by+((j>>1)&1)+.5f)*d-.5f;
+        // Store indices rather than byte offsets, all are exactly
+        // representable as 24-bit integers. Zero means one central ray.
+        if(j==0)lookup[p]=float(1+4*(i/samples)+(divisions==4?2:divisions==2?1:0));
+        results[i]=integrateRay(x+dx,y+dy,camera,lens,inner,outer,step,limit);
+    }
 }
 float3 xyz(V v){return make_float3(float(v.x),float(v.y),float(v.z));}
 }
@@ -58,6 +110,8 @@ struct Integrator::Impl {
     cudaGraphicsResource *resource=nullptr;
     cudaEvent_t start{},stop{};
     size_t capacity=0;
+    unsigned extra=0;
+    unsigned* queue=nullptr;
     bool pending=false;
     float last=0;
 #ifdef UMBRA_NVML
@@ -67,6 +121,8 @@ struct Integrator::Impl {
     void release(){
         if(resource)cudaGraphicsUnregisterResource(resource);
         if(id)glDeleteBuffers(1,&id);
+        if(queue)cudaFree(queue);
+        queue=nullptr;extra=0;
         id=0;resource=nullptr;capacity=0;
     }
     ~Impl(){
@@ -78,7 +134,9 @@ struct Integrator::Impl {
 #endif
     }
 };
-Integrator::Integrator():p(new Impl) {
+Integrator::Integrator():p(nullptr) {
+    auto storage=std::make_unique<Impl>();
+    p=storage.get();
     unsigned count=0;
     int device=-1;
     CU(cudaGLGetDevices(&count,&device,1,cudaGLDeviceListCurrentFrame));
@@ -101,6 +159,7 @@ Integrator::Integrator():p(new Impl) {
     }
 #endif
     updateSensor();
+    storage.release();
 }
 Integrator::~Integrator(){delete p;}
 void Integrator::updateSensor(){
@@ -129,7 +188,12 @@ void Integrator::allocate(size_t pixels){
     if(pixels<=p->capacity)return;
     p->release();
     glGenBuffers(1,&p->id); glBindBuffer(GL_TEXTURE_BUFFER,p->id);
-    glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(pixels*sizeof(float4)),nullptr,GL_DYNAMIC_COPY);
+    // Keep a bounded sparse atlas. The default 4K grid can store
+    // 131k pixels at 8x8 or two million at 2x2 beyond its primary rays.
+    p->extra=unsigned(std::clamp<size_t>(pixels,1048576,8388608));
+    size_t entries=pixels+(pixels+3)/4+p->extra;
+    glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(entries*sizeof(float4)),nullptr,GL_DYNAMIC_COPY);
+    CU(cudaMalloc(&p->queue,(1+p->extra/4)*sizeof(unsigned)));
     CU(cudaGraphicsGLRegisterBuffer(&p->resource,p->id,cudaGraphicsRegisterFlagsWriteDiscard));
     p->capacity=pixels;
 }
@@ -150,6 +214,16 @@ void Integrator::trace(const Scan& scan){
     dim3 grid((scan.width+block.x-1)/block.x,(scan.height+block.y-1)/block.y);
     integrate<<<grid,block>>>(pixels,cam,proj,float(scan.inner),float(scan.outer),scan.step,scan.limit);
     CU(cudaGetLastError());
+    if(scan.refine){
+        size_t n=size_t(scan.width)*scan.height;
+        CU(cudaMemsetAsync(p->queue,0,sizeof(unsigned)));
+        CU(cudaMemsetAsync(pixels+n,0,((n+3)/4)*sizeof(float4)));
+        selectBundles<<<grid,block>>>(pixels,p->queue,scan.width,scan.height,p->extra);
+        CU(cudaGetLastError());
+        refineBundles<<<1024,128>>>(pixels,p->queue,p->extra,cam,proj,
+            float(scan.inner),float(scan.outer),scan.step,scan.limit,unsigned(scan.refine));
+        CU(cudaGetLastError());
+    }
     CU(cudaEventRecord(p->stop));
     p->pending=true;
     CU(cudaGraphicsUnmapResources(1,&p->resource));

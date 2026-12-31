@@ -178,8 +178,10 @@ void App::parameters(){
         slider({x,y+378,w,43},"Field of view",fmt("%.1f°",sim.view.fov/rad),(sim.view.fov/rad-6)/119.,
             [this](double u){sim.view.fov=(6+119*u)*rad;lastMove=total;},"Vertical field of view");
     }else{
-        switcher({x,y+267,w,35},"Widen lens during descent",fall.autoLens,[this]{if(fall.autoLens)fall.look.fov=fall.camera().fov;
-            fall.autoLens=!fall.autoLens;lastMove=total;});
+        switcher({x,y+267,w,35},"Widen lens during descent",fall.autoLens,[this]{
+            if(fall.autoLens)fall.look.fov=fall.camera().fov;
+            fall.autoLens=!fall.autoLens;lastMove=total;
+        });
         slider({x,y+317,w,43},"Field of view",fmt("%.1f°",shown.view.fov/rad),(shown.view.fov/rad-34)/211.,
             [this](double u){fall.look.fov=(34+211*u)*rad;fall.autoLens=false;lastMove=total;},"Vertical stereographic field of view");
         button({x,y+374,w,38},"Look behind",Icon::Swap,[this]{fall.look.yaw=wrapped(fall.look.yaw+pi);});
@@ -210,7 +212,7 @@ void App::preferences(){
         hot(q,"",[this,j]{quality=Quality(j);read.scale=1;});
     }
     ui.text(quality==Quality::Adaptive?"Targets 60 fps. Refines detail at rest.":quality==Quality::Native?
-        "One ray per display pixel during motion.":"Native resolution with finer ray steps.",x,y+131,12.5,secondary);
+        "One ray per display pixel during motion.":"4 rays per pixel up to 4K. Finer ray steps.",x,y+131,12.5,secondary);
     switcher({x,y+149,w,35},"Vertical sync",vsync,[this]{if(SDL_GL_SetSwapInterval(vsync?0:1))vsync=!vsync;else hint("Display controls vertical sync");});
     switcher({x,y+185,w,35},"Performance monitor",perf,[this]{perf=!perf;},"Show hardware telemetry  ·  F3");
     switcher({x,y+221,w,35},"Framing guides",grid,[this]{grid=!grid;},"Draw a rule-of-thirds grid  ·  G");
@@ -262,14 +264,16 @@ void App::playback(){
         b.x+19,b.b()-20,12.4f,secondary);
 }
 void App::layers(){
-    Rect b{W-294,H-349,264,246};
+    Rect b{W-294,H-386,264,283};
     if(mode==Mode::Lab)b.x=W-railWidth()-307;
     panel(b);
     section(b.x+19,b.y+26,"Observation layer");
-    for(int i=0;i<5;i++){
-        Rect q{b.x+9,b.y+47+37.f*i,b.w-18,35};
+    constexpr int sequence[]={0,5,1,2,3,4};
+    for(int j=0;j<int(std::size(sequence));j++){
+        const int i=sequence[j];
+        Rect q{b.x+9,b.y+47+37.f*j,b.w-18,35};
         if(i==int(sim.layer)||hover(q))ui.box(q,9,soft);
-        Icon icons[]={Icon::Sun,Icon::Swap,Icon::Aperture,Icon::Layers,Icon::Clock};
+        Icon icons[]={Icon::Sun,Icon::Swap,Icon::Aperture,Icon::Layers,Icon::Clock,Icon::Eye};
         ui.icon(icons[i],{q.x+19,q.cy()},17,i==int(sim.layer)?aqua:secondary);
         ui.text(layersText[i],q.x+38,q.cy(),14,white,Medium);
         if(i==int(sim.layer))ui.icon(Icon::Check,{q.r()-19,q.cy()},16,aqua,2);
@@ -282,15 +286,19 @@ void App::legend(){
     Rect b{x,y,264,87};
     panel(b,12);
     ui.text(layersText[int(sim.layer)],x+15,y+20,14,white,Medium);
-    const char* labels[][3]={{"","",""},{"g ≤ 0.37","1.00","≥ 1.48"},{"0 K","Mean","Peak T"},{"Direct","1 cross","2+"},{"0 M","50 M","100 M"}};
+    if(sim.layer==Layer::Visible){
+        ui.text("360–830 nm   /   CIE 1931",x+15,y+45,12.6f,aqua,Mono);
+        ui.text("Blackbody disc, relative exposure",x+15,y+66,12.1f,secondary);
+        return;
+    }
+    const char* labels[][3]={{"","",""},{"g ≤ 0.37","1.00","≥ 1.48"},{"0 K","½ peak","Peak T"},{"","",""},{"0 M","50 M","≥ 100 M"}};
     int n=int(sim.layer);
-    if(n==3){
-        Color colors[]={Color(0x53809c),Color(0x57ebda),Color(0xffb233),Color(0xf8f6eb)};
-        for(int i=0;i<4;i++)ui.box({x+15+i*58.5f,y+40,58.5,6},0,colors[i]);
-    }else{
-        Color c1=n==1?Color(0xed5422):Color(0x341f56),c2=n==1?Color(0xe2e0d8):Color(0xe54168),c3=n==1?Color(0x268dff):Color(0xffe498);
-        ui.gradient({x+15,y+40,117,6},c1,c2,true);
-        ui.gradient({x+132,y+40,117,6},c2,c3,true);
+    ui.quad({x+15,y+39,234,8},2,white,0,4+n);
+    if(sim.layer==Layer::Order){
+        const char* orderLabels[]={"0","1","2","3+"};
+        for(int j=0;j<4;j++)
+            ui.text(orderLabels[j],x+15+(j+.5f)*58.5f,y+65,12,secondary,Mono,Center);
+        return;
     }
     for(int j=0;j<3;j++){
         Str label=labels[n][j];
@@ -337,7 +345,7 @@ void App::help(){
         for(auto str:lines){ui.text(str,x,yy,13.2f,secondary);yy+=19;}
     };
     paragraph(0,"Natural units",{"Distance M is GM/c². Time M is GM/c³.","Changing mass scales lengths and clocks.","The same view in M preserves the shadow."});
-    paragraph(1,"Light and color",{"Rays end on the thin disc, the sky or in shadow.","Brightness includes the fourth power of g.","UV and X-ray temperatures use a visible palette."});
+    paragraph(1,"Light and color",{"Rays end on the thin disc, the sky or in shadow.","Brightness includes the fourth power of g.","V cycles layers, including 360–830 nm light."});
     paragraph(2,"Fall",{"Drag to look around. The replay slows near","the horizon. The distant telescope receives","only light emitted before crossing."});
     paragraph(3,"Science Lab",{"Pick a ray in the main view. Drag the path plot","to change the projection. Use the other tabs","for circular orbits and causal structure."});
 }
