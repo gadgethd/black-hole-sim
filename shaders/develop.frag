@@ -3,7 +3,7 @@ layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 uniform sampler2D source;
 uniform sampler2D scatter;
-uniform float exposure, optical, scatterNorm;
+uniform float exposure, optical;
 uniform int upscale,thermal;
 #include "color.glsl"
 vec3 resample(){
@@ -28,7 +28,7 @@ vec3 resample(){
 void main(){
     vec3 direct=upscale!=0?resample():texture(source,uv).rgb;
     vec3 v=direct;
-    if(optical>0.)v=mix(direct,texture(scatter,uv).rgb*scatterNorm, optical);
+    if(optical>0.)v=mix(direct,texture(scatter,uv).rgb, optical);
     v=max(v*exposure,vec3(0.));
     vec3 s=develop(v);
     if(thermal!=0){

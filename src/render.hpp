@@ -36,6 +36,23 @@ struct Render {
     GLuint vao=0,atlas=0,stars=0,flux=0,planck=0,visible=0,bufferTex=0;
     Target flow,subpixels;
     Program surface,volume,plasma;
+    Program atmosphere,transportTest,composite,reconstruct;
+    Target cloud,filtered;
+    // Only fixed-time, stationary Explore views may reuse the light
+    // buffer. Changing any quantity along a ray cancels the refinement.
+    struct Still {
+        Scene scene{};
+        int rows=0;
+        bool valid=false,ready=false;
+        bool matches(const Scene& next) const;
+    } still;
+    GLuint eddies=0;
+    void buildClouds();
+    void integrateGas(const Scene& scene,const Scan& scan,Target& sensor,bool test=false,
+                      int resolveSamples=0,int row=0,int rows=0);
+    bool reuseGas(const Scene& scene,Scan& scan,bool changed,int w,int h);
+    void shadeSources(const Scene& scene,const Scan& scan,int w,int h,bool telescope);
+    void addGas(const Scene& scene,const Scan& scan,Target& sensor);
     Target diffuse,integral;
     Scan haloKey{};
     double haloRange=0;

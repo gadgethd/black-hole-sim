@@ -4,6 +4,7 @@
 #include "render.hpp"
 #include "orbit.hpp"
 #include "telescope.hpp"
+#include <array>
 #include <deque>
 #include <future>
 #include <memory>
@@ -70,6 +71,7 @@ struct App {
     Inspector lab;
     Scan active{};
     Mode mode=Mode::Explore;
+    std::array<double,3> cameraExposure{};
     Pane pane=Pane::None;
     Quality quality=Quality::Adaptive;
     bool running=true,paused=false,hud=true,autoOrbit=false,manual=false,grid=false,perf=false,critical=false,compare=false,proper=false;

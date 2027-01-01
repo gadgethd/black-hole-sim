@@ -1,6 +1,7 @@
 #include "checks.hpp"
 #include "photometry.hpp"
 #include "corona.hpp"
+#include "strata.hpp"
 #include <cstdio>
 #include <iostream>
 #include <fstream>
@@ -318,6 +319,7 @@ void validateVolume(Render& render){
     Target target;
     for(int index:{0,4,6}){
         Scene scene=presetScene(index);
+        scene.atmosphere=false;
         constexpr int w=96,h=54;
         auto scan=render.prepare(scene,w,h,1,Quality::Settled);
         render.integrateVolume(scan,scene.outer,target);
@@ -343,12 +345,164 @@ void validateVolume(Render& render){
     require(maximum<.01,"Optically thin transfer");
 }
 
+// Compare individual transport terms before false colour or the detector.
+// A double RK4 orbit and adaptive Gaussian quadrature provide a reference
+// independent of the shader's RKN steps and exponential midpoint rule.
+void validateAtmosphere(Render& render){
+    using Pixel=std::array<float,4>;
+    constexpr int w=51,h=29;
+    Target sensor;
+    int n=0,through=0,multiple=0;
+    double squares[3]{},maxima[3]{};
+    for(int i=0;i<6;i++){
+        Scene scene=presetScene(i==3?4:i==2?3:0);
+        scene.corona=scene.turbulence=0;
+        if(i==1){scene.view.theta=27*rad;scene.spin=0.;scene.gas=.31;}
+        if(i==3){scene.view.theta=90.15*rad;scene.gas=.17;}
+        if(i==4){scene.view.r=17.;scene.view.theta=93.*rad;scene.gas=.33;}
+        if(i==5){scene.view.theta=10*rad;scene.heightScale=.02;scene.edd=.001;scene.gas=.47;}
+        auto scan=render.prepare(scene,w,h,1,Quality::Settled);
+        auto eye=gr::camera(scene.view.r,scene.spin,scene.view.theta,0.,false);
+        const auto f=scene.view.axes();
+        const auto model=strata::model(scene.spin,scene.outer,scene.edd,scene.heightScale,scene.gas);
+        std::array<std::vector<Pixel>,3> detector;
+        int pass=0;
+        for(float step:{.135f,.058f,.02f}){
+            scan.step=step;scan.limit=2048;
+            render.integrateGas(scene,scan,sensor,true);
+            auto& samples=detector[pass++];samples.resize(w*h);
+            glReadPixels(0,0,w,h,GL_RGBA,GL_FLOAT,samples.data());
+            ensureGL("Reading atmosphere integral");
+            for(const auto& p:samples){
+                for(float signal:p)require(signal>=0&&std::isfinite(signal),"Invalid atmosphere integral");
+                require(p[1]+p[3]<=1.00001f,"Atmosphere gain above unity");
+            }
+        }
+        for(int y=2;y<h;y+=4)for(int x=1;x<w;x+=6){
+            V d=f.sight(((2.*x+1)/w-1)*scan.aspect,(2.*y+1)/h-1);
+            auto v=strata::integrate(eye,{d.x,d.y,d.z},model,render.table);
+            const double ref[]={v.gas,v.first,v.other,v.transmission};
+            n++;through+=v.gas>1.e-6;multiple+=v.crossings>1;
+            for(int j=0;j<3;j++)for(int k=0;k<4;k++){
+                double signal=detector[j][y*w+x][k];
+                double err=std::abs(signal-ref[k])/std::max(1.,ref[k]);
+                if(err>maxima[j]&&err>.001)
+                    std::cout<<"Atmosphere case "<<i<<" at "<<x<<","<<y<<", pass "<<j<<" term "<<k<<" GPU "<<signal<<" ref "<<ref[k]<<" delta "<<err<<"\n";
+                squares[j]+=err*err;
+                maxima[j]=std::max(maxima[j],err);
+            }
+        }
+    }
+    std::cout<<"Atmosphere, "<<n<<" rays ("<<through<<" emitting, "<<multiple<<" repeated), normalized error\n";
+    for(int j=0;j<3;j++)std::cout<<"  Pass "<<j<<" max "<<maxima[j]<<", RMS "<<std::sqrt(squares[j]/(4*n))<<"\n";
+    require(through>100&&multiple>0,"Transport test coverage");
+    require(maxima[0]<.012&&maxima[1]<.004&&maxima[2]<.001,"Absorbing atmosphere reference");
+}
+
+// Exercise the production composition, including the independently
+// shaded first crossing. The detector here measures HDR linear luminance.
+void validateGasImage(Render& r){
+    using Pixel=std::array<float,4>;
+    constexpr int w=127,h=73;
+    auto read=[&]{
+        std::vector<Pixel> pixels(w*h);
+        r.primary.light.bind();
+        glReadPixels(0,0,w,h,GL_RGBA,GL_FLOAT,pixels.data());
+        ensureGL("Reading gas detector");
+        for(auto& v:pixels)for(int k=0;k<3;k++)
+            require(v[k]>=0.&&std::isfinite(v[k]),"Invalid gas radiance");
+        return pixels;
+    };
+    auto scene=presetScene(0);
+    const auto wide=r.prepare(scene,5120,2880,1,Quality::Precision);
+    require(wide.width==5120&&wide.height==2880&&wide.complete,"Full gas accuracy beyond the 2x grid limit");
+    scene.view.r=51.;scene.view.theta=17*rad;scene.view.fov=52*rad;scene.view.roll=0.;
+    scene.corona=scene.turbulence=scene.sky=0.;
+    scene.gas=.41;
+    double worst=0.,squares=0.;
+    int n=0;
+    for(double spin:{-.74,0.,.93}){
+        scene.spin=spin;
+        auto scan=r.prepare(scene,w,h,1,Quality::Settled);
+        scan.complete=true;scan.refine=0;
+        r.render(scene,scan,w,h);
+        auto pixels=read();
+        auto eye=gr::camera(scene.view.r,spin,scene.view.theta,0.,false);
+        auto model=strata::model(spin,scene.outer,scene.edd,scene.heightScale,scene.gas);
+        const auto f=scene.view.axes();
+        // Smooth, direct rays well outside the narrow subring footprints.
+        for(int angle=0;angle<12;angle++)for(int radius:{17,24,30}){
+            const int x=w/2+int(std::round(radius*std::cos(angle*pi/6.)));
+            const int y=h/2+int(std::round(radius*std::sin(angle*pi/6.)));
+            V d=f.sight(((2.*x+1)/w-1)*scan.aspect,(2.*y+1)/h-1);
+            auto v=strata::integrate(eye,{d.x,d.y,d.z},model,r.table);
+            auto hit=gr::trace(eye,{d.x,d.y,d.z},model.inner,model.outer,.006,4000);
+            require(hit.kind==1&&v.crossings==1,"Gas detector direct crossing");
+            auto ramp=[](double u){u=std::clamp(u,0.,1.);return u*u*(3-2*u);};
+            double edge=1.-hit.r/model.outer;
+            double flux=disk::flux(hit.r,spin)/r.table.peak*ramp(edge/.23)*ramp((edge-.12)/.64);
+            double ref=1.4025*(v.gas+v.other+v.first*flux*std::pow(hit.g,4));
+            auto p=pixels[y*w+x];
+            double value=.2126*p[0]+.7152*p[1]+.0722*p[2];
+            double err=std::abs(value-ref)/std::max(1.,ref);
+            worst=std::max(worst,err);
+            squares+=err*err;++n;
+        }
+    }
+    std::cout<<"Composed gas, "<<n<<" primary rays, max "<<worst<<", RMS "<<std::sqrt(squares/n)<<"\n";
+    require(worst<.003,"Gas and surface layer composition");
+
+    // The field must be continuous when the single-precision clock is
+    // wrapped. Frozen and immediate photographs must match exactly.
+    auto delta=[](const std::vector<Pixel>& a,const std::vector<Pixel>& b){
+        double sum=0;
+        for(size_t i=0;i<a.size();i++)for(int c=0;c<3;c++)
+            sum+=std::abs(a[i][c]-b[i][c])/(1.+a[i][c]);
+        return sum/(3*a.size());
+    };
+    scene=presetScene(0);scene.time=208.-.00001;
+    auto scan=r.prepare(scene,w,h,1,Quality::Adaptive);
+    scan.hold=true;scan.improve=r.cuda;
+    auto frame=[&](){r.render(scene,scan,w,h);return read();};
+    auto first=frame();
+    auto intermediate=frame();
+    require(!r.still.ready&&r.still.rows>0&&r.still.rows<h,"Atmosphere band scheduling");
+    require(delta(first,intermediate)==0.,"Partial exposure leaked onto detector");
+    auto held=intermediate;
+    for(int i=0;i<6&&!r.still.ready;++i)held=frame();
+    require(r.still.ready&&r.cloud.w==w&&r.cloud.h==h,"Incomplete held atmosphere");
+    auto cached=frame();
+    require(delta(cached,held)==0.,"Held detector changed");
+    scan.hold=false;scan.complete=true;
+    auto instant=frame();
+    double difference=delta(held,instant);
+    scene.time=208.+.00001;
+    auto wrapped=frame();
+    double seam=delta(instant,wrapped);
+    scene.time+=1.;
+    auto later=frame();
+    double change=delta(wrapped,later);
+    std::cout<<"Held photo difference "<<difference<<", clock wrap "<<seam<<", after 1 M "<<change<<"\n";
+    require(difference<1.e-5&&seam<.0003&&change>.001,"Held or discontinuous atmosphere");
+    scan.hold=true;frame();require(r.still.ready,"Photograph reused");
+    scan.complete=false;scene.view.phi+=.3;scan.view=scene.view;frame();
+    require(!r.still.ready&&!r.stats.traced,"Azimuth invalidates only atmospheric light");
+    for(int i=0;i<6&&!r.still.ready;++i)frame();
+    require(r.still.ready,"Refine rotated gas");
+    scene.gas*=.5;frame();require(!r.still.ready,"Optical depth invalidation");
+    scene.view.r=1.1;scene.view.theta=pi*.5;scene.spin=.998;
+    scene.view.yaw=pi;scene.corona=2.;scene.edd=.3;scene.gas=.001;
+    scan=r.prepare(scene,w,h,1,Quality::Native);
+    frame();
+}
+
 void validateRefinement(Render& r){
     if(!r.cuda)return;
     // Staged and immediate maps must agree even when the four-ray
     // bundles are expanded in place. Deliberately use odd dimensions.
     const int w=323,h=183;
     auto scene=presetScene(0);
+    scene.atmosphere=false;
     auto s=r.prepare(scene,w,h,1,Quality::Adaptive);
     s.improve=true;
     auto read=[&]{
@@ -420,6 +574,8 @@ void validate(App& app){
     }
     validateMaterials(render);
     validateVolume(render);
+    validateAtmosphere(render);
+    validateGasImage(render);
     validateRadiance(render);
     validateDetector(render);
     validateRefinement(render);
@@ -437,7 +593,7 @@ void validate(App& app){
     std::cout<<"Framebuffer validation passed, "<<bright<<" bright and "<<dark<<" dark pixels.\n";
 }
 void validate4K(App& a){
-    constexpr int width=3840,height=2160,cases=15;
+    constexpr int width=3840,height=2160,cases=18;
     auto& render=a.renderer;
     for(bool cuda:{false,true}){
         if(cuda&&!render.cuda)continue;
@@ -446,7 +602,8 @@ void validate4K(App& a){
         for(int i=0;i<cases;i++){
             auto scene=validationScene(i<12?i:2);
             if(i>=12){
-                scene=presetScene(i==12?0:i==13?3:4);
+                scene=presetScene((i-12)%3==0?0:(i-12)%3==1?3:4);
+                if(i<15)scene.atmosphere=false;
                 if(i==13)scene.view.theta=89.9*rad;
                 if(i==14)scene.edd=.3;
             }
@@ -501,11 +658,21 @@ void verifyControls(App& a){
     require(a.pane==Pane::Parameters,"Parameter button");
     click(a.W-110,178+29);require(a.sim.spin==0.,"Schwarzschild selector");
     click(a.W-160,318);require(a.sim.spin!=0.,"Spin slider");
-    click(a.W-155,738);require(a.active.photosphere>0.,"Pressure height slider");
-    click(a.W-150,777);require(a.shown.corona>0.,"Corona slider");
+    click(a.W-155,721);require(a.sim.heightScale>0.&&a.active.photosphere>0.,"Pressure height slider");
+    click(a.W-265,758);require(a.shown.hasGas()&&a.active.photosphere==0.&&a.shown.gas<1.,"Gas optical depth");
+    double depth=a.sim.gas;
+    key(SDL_SCANCODE_M);require(!a.shown.hasGas()&&a.active.photosphere>0.,"Opaque surface");
+    key(SDL_SCANCODE_M);require(a.shown.hasGas()&&a.shown.gas==depth,"Restore optical depth");
+    click(a.W-194,566);require(!a.shown.hasGas()&&a.active.photosphere>0.,"Surface selector");
+    click(a.W-125,566);require(a.shown.hasGas()&&a.shown.gas==depth,"Gas selector");
+    click(a.W-343,753);require(a.shown.inAtmosphereMode()&&!a.shown.hasDisc()&&a.active.outer==0.,"Transparent disc");
+    click(a.W-265,753);require(a.shown.hasGas(),"Restore gas");
+    click(a.W-150,791);require(a.shown.corona>0.,"Corona slider");
     key(SDL_SCANCODE_ESCAPE);
+    a.sim.exposure=2.25;
     click(a.W*.5f-6,46);require(a.mode==Mode::Fall,"Fall tab");
-    require(a.shown.corona==0.&&a.active.photosphere==0.,"Equatorial plunge");
+    require(a.sim.exposure==0.,"Independent telescope exposure");
+    require(a.shown.corona==0.&&a.shown.gas==0.&&a.active.photosphere==0.,"Equatorial plunge");
     click(a.W*.73f,a.H-51);require(a.paused&&a.fall.progress>.68&&a.fall.distant.valid,"Plunge scrub and synchronization");
     click(75,130);require(a.sim.mass==10,"Mass selection");
     click(a.W-195,226);
@@ -618,10 +785,11 @@ void verifyControls(App& a){
     a.exports=exports;
     fs::remove(scratch);
     require(png&&csv&&trajectory&&echoes,"Screenshot and measurement exports");
-    key(SDL_SCANCODE_1);key(SDL_SCANCODE_H);require(!a.hud,"Hide interface");key(SDL_SCANCODE_H);
+    key(SDL_SCANCODE_1);require(a.sim.exposure==2.25,"Restore Explore exposure");
+    key(SDL_SCANCODE_H);require(!a.hud,"Hide interface");key(SDL_SCANCODE_H);
     key(SDL_SCANCODE_F);require(a.manual,"Free flight");
     a.move({1.,.2,.3},.25);step();require(a.sim.view.r<40,"Free flight translation");
-    key(SDL_SCANCODE_R);require(a.sim.view.r==40,"Recenter");
+    key(SDL_SCANCODE_R);require(a.sim.view.r==presetScene(0).view.r,"Recenter");
     a.preset(0);
     key(SDL_SCANCODE_J);require(a.flyby.active&&!a.paused,"Begin flyby");
     key(SDL_SCANCODE_SPACE);require(a.paused&&a.flyby.active,"Pause flyby");

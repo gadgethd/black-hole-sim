@@ -152,8 +152,11 @@ float findSurface(vec4 b,vec4 e,vec4 db,vec4 de,float equator) {
     return -1.0;
 }
 
-#ifdef UMBRA_CORONA
+#if defined(UMBRA_CORONA) || defined(UMBRA_GAS)
 #include "corona.glsl"
+#endif
+#ifdef UMBRA_GAS
+#include "strata.glsl"
 #endif
 vec4 traceRay(vec3 d) {
     float r0 = uCamera.x, a = uCamera.y, s = uCamera.z, c = uCamera.w;
@@ -195,6 +198,14 @@ vec4 traceRay(vec3 d) {
         float h = freqHi > stiff ? uDisk.z*inversesqrt(freqHi) : maxH;
 #ifdef UMBRA_CORONA
         h=min(h,maxH);
+#endif
+#ifdef UMBRA_GAS
+        // Resolve long radial traversals even on rays with very little
+        // angular momentum. The local transfer quadrature subdivides again.
+        h=min(h,2.*uDisk.z*max(u,1./uRange)/max(.001,abs(v.x)));
+        // An angular path length proxy selects strongly deflected rays.
+        // No screen-space assumption about the shadow's shape or position.
+        deflection+=h*sqrt(max(J2+f.aE2,0.));
 #endif
         if (u > horizonU) {
             // Enforce the unique physical radial branch in the interior.
@@ -250,6 +261,26 @@ vec4 traceRay(vec3 d) {
         }
         moments+=density*(h*ds);
 #endif
+#ifdef UMBRA_GAS
+        // Carry radiation beyond the midplane. A transparent sheet can
+        // reveal a later encounter on the other side of the hole.
+        float edge=1./uRange;
+        if(max(q.x,qe.x)>edge){
+            float lo=0.,hi=1.;
+            if(q.x<edge)lo=crossing(q.x-edge,qe.x-edge,h*v.x,h*ve.x);
+            if(qe.x<edge)hi=crossing(q.x-edge,qe.x-edge,h*v.x,h*ve.x);
+            if(qe.x>horizonU)hi=crossing(q.x-horizonU,qe.x-horizonU,h*v.x,h*ve.x);
+            if(crosses&&equator>=lo&&equator<=hi){
+                gasInterval(f,q,qe,v,ve,A,d0,dm,d1,h,side,horizon,lo,equator);
+                layerGas(f,hermite(q,qe,h*v,h*ve,equator),A+integrate(d0,dm,d1,h,equator),side,Q);
+                lo=equator;
+            }
+            gasInterval(f,q,qe,v,ve,A,d0,dm,d1,h,side,horizon,lo,hi);
+#ifndef UMBRA_TEST
+            if(trans<.0004)return vec4(0.);
+#endif
+        }
+#else
         if (crosses && (t<0.0 || equator<t)) {
             float uEq=hermite(q,qe,h*v,h*ve,equator).x;
             if (uEq>0.0 && uEq<horizonU) order+=1.0;
@@ -281,6 +312,7 @@ vec4 traceRay(vec3 d) {
                 if (crosses && equator>=t) order+=1.0;
             }
         }
+#endif
         if (qe.x >= horizonU && ve.x >= 0.0) return vec4(0.0);
         if (qe.x <= 0.0) {
             if (!(E > 0.0)) return vec4(0.0);
@@ -317,9 +349,47 @@ vec4 tracePixel(vec2 position) {
 
 #ifndef UMBRA_REFINE
 void main() {
+#ifdef UMBRA_RESOLVE
+    vec2 uv=gl_FragCoord.xy/uResolution;
+    vec4 nearby=textureGather(gasLight,uv,3);
+    // Never interpolate between a weight for the first sheet and one
+    // for the celestial sphere. Recompute the boundary at sensor resolution.
+    float minimum=min(min(nearby.x,nearby.y),min(nearby.z,nearby.w));
+    float maximum=max(max(nearby.x,nearby.y),max(nearby.z,nearby.w));
+    if(minimum>=0.||(minimum>=-1.5&&maximum<=0.)){
+        hitData=textureLod(gasLight,uv,0.);
+        hitData.a=abs(hitData.a);
+        return;
+    }
+    // Re-integrate all rays whose reconstruction footprint touches a
+    // strongly bent ray. The four-point pattern integrates a pixel area.
+    const vec2 offsets[4]=vec2[4](vec2(-.375,-.125),vec2(.125,-.375),
+                                   vec2(.375,.125),vec2(-.125,.375));
+    int n=samplesPerPixel;
+    vec4 sum=vec4(0.);
+    for(int k=0;k<n;k++){
+        emittedGas=vec3(0.);
+        trans=1.;firstLayer=0.;crossedSheet=false;
+        vec2 d=n==1?vec2(0.):offsets[k];
+        vec4 endpoint=tracePixel(gl_FragCoord.xy+d);
+        sum+=resolveGas(endpoint);
+    }
+    hitData=sum/float(n);
+#else
     hitData = tracePixel(gl_FragCoord.xy);
 #ifdef UMBRA_CORONA
     hitData=vec4(moments,0.,1.);
+#endif
+#ifdef UMBRA_GAS
+    hitData=resolveGas(hitData);
+#ifndef UMBRA_TEST
+    // Signed boundary coefficient. A fully absorbed ray has a zero
+    // weight compatible with either boundary. Reserve -2 for long paths.
+    if(deflection>6.6)hitData.a=-2.;
+    else if(crossedSheet)hitData.a=-max(1.e-6,hitData.a);
+    else if(trans<.0004)hitData.a=0.;
+#endif
+#endif
 #endif
 }
 #endif

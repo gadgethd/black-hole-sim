@@ -17,6 +17,7 @@ namespace fs = std::filesystem;
 // Windows exports OpenGL 1.1 directly. Load post-1.1 entry points from
 // the actual current desktop context via SDL on every OS.
 #define GL_FUNCTIONS(X) \
+ X(glTexImage3D,PFNGLTEXIMAGE3DPROC) X(glFramebufferTextureLayer,PFNGLFRAMEBUFFERTEXTURELAYERPROC) \
  X(glActiveTexture,decltype(&::glActiveTexture)) \
  X(glGenBuffers,PFNGLGENBUFFERSPROC) X(glBufferData,PFNGLBUFFERDATAPROC) \
  X(glDeleteBuffers,PFNGLDELETEBUFFERSPROC) X(glBindBuffer,PFNGLBINDBUFFERPROC) \
@@ -83,13 +84,14 @@ struct Program {
             if(!defines.empty())src.insert(src.find('\n')+1,defines+"\n");
             // GLSL 4.10 lacks a native include directive. Expand only the
             // shared shader modules shipped alongside this executable.
-            for(const char* module:{"sky.glsl","color.glsl","geodesic.frag","quadrature.glsl","corona.glsl"}){
+            for(const char* module:{"color.glsl","geodesic.frag","quadrature.glsl","strata.glsl","corona.glsl","thermal.glsl","material.glsl","sky.glsl"}){
                 std::string token=std::string("#include \"")+module+"\"";
                 auto at=src.find(token);
-                if(at!=std::string::npos){
+                while(at!=std::string::npos){
                     auto part=readFile(root/"shaders"/module);
                     if(part.rfind("#version",0)==0)part.erase(0,part.find('\n')+1);
                     src.replace(at,token.size(),part);
+                    at=src.find(token,at+part.size());
                 }
             }
             GLuint shader=glCreateShader(i?GL_FRAGMENT_SHADER:GL_VERTEX_SHADER);

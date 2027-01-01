@@ -1,5 +1,7 @@
 # Finite disc height
 
+This page describes **Explore → Surface**. For the default **Gas** model see the [atmosphere and radiative transfer](atmosphere.md).
+
 Varying the height changes the first place each photon can reach emitting material. Near an edge-on view, the nearer face of an opaque disc can hide part of a hotter inner annulus or a higher-order image. The shadow in vacuum is unchanged.
 
 ## Photosphere
@@ -14,7 +16,7 @@ cos θ = ±H(r) / r                  for r_in ≤ r ≤ r_out
 
 The inner radius is the ISCO. The coefficient sets a scale for **half** the thickness. For instance, before tapering, the maximum $H/r$ is $4C/(27r_\mathrm{in})$ at $r=9r_\mathrm{in}/4$. The taper can only lower the maximum. Setting $C=0$ restores the original equatorial surface exactly.
 
-In Explore the **Surface height** control multiplies the radiation pressure scale. With slider value $s$, Eddington ratio $\lambda$ and ISCO efficiency $\eta=1-E_\mathrm{ISCO}$, we use $C=\min(0.75r_\mathrm{in},1.5s\lambda/\eta)$. The upper bound keeps $H/r\leq1/9$ and the slider indicates when the cap is active. The opening view uses $s=0.82$. Set `--height 0` to remove this geometric thickness. Fall and Science Lab always use the thin limit.
+In Explore the **Disc height** control multiplies the radiation pressure scale. With slider value $s$, Eddington ratio $\lambda$ and ISCO efficiency $\eta=1-E_\mathrm{ISCO}$, we use $C=\min(0.75r_\mathrm{in},1.5s\lambda/\eta)$. The upper bound keeps $H/r\leq1/9$ and the slider indicates when the cap is active. The opening preset uses $s=1.07$. Press **M** to view its opaque surface. Set `--height 0` to remove this geometric thickness. Fall and Science Lab always use the thin limit.
 
 ## Intersections and frequency
 

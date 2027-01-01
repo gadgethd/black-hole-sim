@@ -50,11 +50,16 @@ struct Scene {
     double time=0, exposure=0, sky=.85, optics=.28;
     double shutter=0, drift=0;
     // The thermal palette is a scaled temperature axis. Visible is independent.
-    double paletteK=3860, heightScale=0, corona=0;
+    double paletteK=3860, heightScale=0, corona=0, gas=0;
     // Positive only in the orbital light-curve experiment.
     double emitter=0, emitterPhase=0, background=1;
-    bool disk=true;
+    bool disk=true,atmosphere=false;
     Layer layer=Layer::Thermal;
+    bool inAtmosphereMode() const {
+        return atmosphere&&heightScale>0&&disk&&!view.rain&&layer==Layer::Thermal&&emitter==0;
+    }
+    bool hasGas() const {return inAtmosphereMode()&&gas>0;}
+    bool hasDisc() const {return disk&&(!inAtmosphereMode()||gas>0);}
 };
 struct Scan {
     View view;
@@ -64,7 +69,7 @@ struct Scan {
     float aspect,shiftX,shiftY;
     int refine=0;
     float photosphere=0;
-    bool improve=false, complete=false;
+    bool improve=false, complete=false, hold=false;
     bool same(const Scan& p) const {
         // Axisymmetry removes phi from the expensive part of the calculation.
         return photosphere==p.photosphere && refine==p.refine && spin==p.spin && inner==p.inner && outer==p.outer && step==p.step

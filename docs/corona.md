@@ -1,5 +1,7 @@
 # Light from optically thin plasma
 
+The corona is a separate extended source. This page describes its isolated moments and the treatment with an opaque disc. When **Gas** is active, [transfer through the atmosphere](atmosphere.md) also attenuates coronal light on its way to the observer.
+
 The [CPU reference](../src/corona.hpp) measures two quantities on a single viewing ray. The first is integrated bolometric intensity in model units. The second is the same intensity weighted by the local frequency ratio $g$. Dividing the second by the first gives the intensity-weighted mean $g$ wherever the ray carries nonzero intensity. The calculation ends at the first opaque disc surface, the horizon or the sky. It omits the radiance of the terminating surface.
 
 ## Physical assumptions
@@ -27,9 +29,11 @@ The speed, Gaussian vertical profile and radial tapers are illustrative model ch
 
 ## Live integration
 
-In Explore the [GPU integrand](../shaders/corona.glsl) runs inside the [geodesic solver](../shaders/geodesic.frag) on both rendering paths. It clips the segment to the radiating range and first surface contact. Two-point Gauss quadrature resolves the radial tapers. Smooth interior segments use a midpoint sample. The [thermal view](../shaders/plasma.frag) adds the intensity in linear light, using the mean frequency ratio to tint the emission. Since no spectrum is assumed, the visible and measurement layers omit this component.
+With the disc off or set to **Surface**, the [GPU integrand](../shaders/corona.glsl) runs inside the [geodesic solver](../shaders/geodesic.frag) on both rendering paths. It clips the segment to the radiating range and first surface contact. Two-point Gauss quadrature resolves the radial tapers. Smooth interior segments use a midpoint sample. The [thermal view](../shaders/plasma.frag) adds the intensity in linear light, using the mean frequency ratio to tint the emission. Since no spectrum is assumed, the visible and measurement layers omit this component.
 
 The gas extends to the selected outer radius even with the opaque surface off. The command-line gain in `--corona` multiplies $I$ by the gain times $\lambda/0.07$, where $\lambda$ is the Eddington ratio. On the slider, 1× corresponds to a gain of 0.01. The prescribed emissivity is stationary and axisymmetric, so its moments can be cached as the disc evolves. While the camera moves the integral runs at half linear resolution, or one third for a faint component over a disc at 1080p and above. At rest Adaptive and Precision resolve the volume at sensor resolution. This approximation can smooth narrow features during movement.
+
+With an absorbing atmosphere the renderer evaluates the same emissivity inside each clipped geodesic segment. It samples the broader corona at the transmission-weighted mean position, using the mean transmission within each constant-opacity panel. This component is recomputed with the evolving gas.
 
 ## Independent numerical check
 

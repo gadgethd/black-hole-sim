@@ -1,4 +1,5 @@
 #include "render.hpp"
+#include "strata.hpp"
 #include "sky.hpp"
 #include "geodesic.cuh"
 #include "photometry.hpp"
@@ -143,7 +144,7 @@ Render::Render(bool allowCuda){
     ensureGL("Radiance tables");
 }
 Render::~Render(){
-    glDeleteTextures(1,&visible);
+    glDeleteTextures(1,&eddies);glDeleteTextures(1,&visible);
     glDeleteTextures(1,&stars);glDeleteTextures(1,&atlas);glDeleteTextures(1,&planck);glDeleteTextures(1,&flux);
     glDeleteTextures(1,&bufferTex);glDeleteVertexArrays(1,&vao);
 }
@@ -183,12 +184,15 @@ Scan Render::prepare(const Scene& s,int w,int h,float scale,Quality quality,floa
     int refineCount=fine?(cuda?4:quality==Quality::Precision?2:1):
         (quality==Quality::Adaptive&&scale>(cuda?.92f:.99f)?1:0);
     // A shallow outer-lip crossing is sensitive to the angular step.
-    if(s.disk&&s.heightScale>0.)step=std::min(step,.098f);
+    if(s.hasDisc()&&s.heightScale>0.&&!s.hasGas())step=std::min(step,.098f);
     const double rin=disk::isco(s.spin);
-    Scan scan{s.view,s.spin,rin,s.disk?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy,refineCount};
+    Scan scan{s.view,s.spin,rin,s.hasDisc()?s.outer:0.,step,step<.07f?1024:512,W,H,float(w)/h,dx,dy,refineCount};
+    // Preserve full transport precision if texture or memory limits
+    // prevent 2x primary supersampling, e.g. on a 5K monitor.
+    scan.complete=quality==Quality::Precision;
     // Radiation-pressure scale height with a finite outer taper. Limit
     // H/r <= 1/9, where the circular thin-disc approximation is plausible.
-    if(s.disk&&s.heightScale>0.)
+    if(s.hasDisc()&&s.heightScale>0.&&!s.hasGas())
         scan.photosphere=float(std::min(.75*rin,1.5*s.edd*s.heightScale/disk::efficiency(s.spin)));
     return scan;
 }
@@ -300,6 +304,135 @@ void Render::addVolume(const Scene& scene,const Scan& scan,Target& sensor){
     glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);
     triangle();glDisable(GL_BLEND);
 }
+// A periodic 3D field of correlated density and heating fluctuations.
+// Store in material space. The observing time, local orbital shear and
+// frequency factor are evaluated on the bent ray, never in screen space.
+void Render::buildClouds(){
+    constexpr int nx=256,ny=192,nz=96;
+    GLuint fb=0;
+    glGenTextures(1,&eddies);tex(0,eddies,GL_TEXTURE_3D);
+    params(GL_TEXTURE_3D,GL_LINEAR,GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_R,GL_REPEAT);
+    glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA8,nx,ny,nz,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    ensureGL("Allocating atmospheric fluctuations");
+    Program medium;
+    medium.load("clouds.frag");medium.use();
+    glGenFramebuffers(1,&fb);glBindFramebuffer(GL_FRAMEBUFFER,fb);
+    glViewport(0,0,nx,ny);
+    for(int i=0;i<nz;++i){
+        glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,eddies,0,i);
+        if(!i&&glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){
+            glDeleteFramebuffers(1,&fb);
+            throw std::runtime_error("Incomplete gas texture");
+        }
+        medium.f("altitude",(i+.5f)/nz);
+        triangle();
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glDeleteFramebuffers(1,&fb);
+    glGenerateMipmap(GL_TEXTURE_3D);
+    glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    ensureGL("Building atmospheric fluctuations");
+}
+static void setFlow(const Program& p,const Scene& scene,double inner){
+    p.f("spin",scene.spin);p.f("inner",inner);
+    // Remove whole pairs of 104 M flow epochs before converting the
+    // clock to float. Keep their azimuthal offsets modulo one turn.
+    double pairs=std::floor(scene.time/208.);
+    p.f("tNow",scene.time-208.*pairs);
+    p.f("epochOffset",std::remainder(.763932*pairs,1.));
+    p.f("exposureWindow",scene.shutter,scene.drift);
+    p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
+}
+void Render::integrateGas(const Scene& scene,const Scan& scan,Target& target,bool test,int resolveSamples,int row,int rows){
+    if(!eddies)buildClouds();
+    auto& p=test?transportTest:resolveSamples?composite:atmosphere;
+    if(!p.id){
+        std::string flags="#define UMBRA_GAS 1\n";
+        if(test)flags+="#define UMBRA_TEST 1\n";
+        if(resolveSamples)flags+="#define UMBRA_RESOLVE 1\n";
+        p.load("geodesic.frag","screen.vert",flags);
+        p.use();p.i("clouds",11);p.i("flux",2);p.i("planck",3);
+        p.i("skymap",0);p.i("starMap",9);p.i("flow",1);
+    }
+    updateTable(scene);
+    if(!resolveSamples)target.size(scan.width,scan.height,test?GL_RGBA32F:GL_RGBA16F);
+    target.bind();p.use();setCamera(p,scan);
+    if(rows>0)glViewport(0,row,scan.width,rows);
+    if(resolveSamples){
+        tex(12,resolveSamples==1?filtered.id:cloud.id);p.i("gasLight",12);p.i("samplesPerPixel",resolveSamples);
+    }
+    tex(0,atlas);tex(9,stars);tex(11,eddies,GL_TEXTURE_3D);tex(1,flow.id);
+    tex(2,flux,GL_TEXTURE_1D);tex(3,planck,GL_TEXTURE_1D);
+    setFlow(p,scene,table.inner);
+    auto m=strata::model(scene.spin,scene.outer,scene.edd,scene.heightScale,scene.gas);
+    p.f("atmosphere",m.pressure,m.flare,m.depth,m.core);
+    p.f("gasSource",table.inv_dx,1./table.peak,1.4025*scene.edd/.07,scene.paletteK*std::pow(scene.edd/.07,.355));
+    p.f("uRange",scene.outer);p.f("ambient",scene.corona*scene.edd/.07,scene.sky,scene.paletteK*1.55);
+    triangle();
+}
+bool Render::Still::matches(const Scene& n)const{
+    // Scan::same already checked the lens, orbit, spin and disc radii.
+    // Exposure and optical scatter are downstream of this HDR buffer.
+    return valid&&scene.time==n.time&&scene.view.phi==n.view.phi&&scene.edd==n.edd&&
+        scene.mass==n.mass&&scene.sky==n.sky&&scene.turbulence==n.turbulence&&
+        scene.shutter==n.shutter&&scene.drift==n.drift&&scene.paletteK==n.paletteK&&
+        scene.heightScale==n.heightScale&&scene.corona==n.corona&&scene.gas==n.gas&&
+        scene.background==n.background;
+}
+bool Render::reuseGas(const Scene& scene,Scan& scan,bool changed,int w,int h){
+    if(!scan.hold||!scene.hasGas()||scan.width<w||scan.height<h){
+        still.valid=still.ready=false;still.rows=0;return false;
+    }
+    if(changed||!still.matches(scene)||primary.light.w!=w||primary.light.h!=h){
+        still={scene,0,true,scan.complete||scan.width>w};
+        return false;
+    }
+    if(still.ready)return true;
+    // Keep the last complete live exposure on screen while tracing
+    // successive bands. The last band and the primary detector resolve
+    // together. Saving a frame bypasses the per-refresh work budget.
+    Scan sample=scan;
+    sample.width=w;sample.height=h;sample.step=.058f;sample.limit=1024;
+    // Even bands keep the neighbouring fragments for dFdy together.
+    // Split small windows too, to distribute compilation and resolve work.
+    int batch=std::max(8,std::min(165000/w,(h+1)/2)&~1);
+    int rows=scan.complete?h-still.rows:std::min(h-still.rows,batch);
+    integrateGas(scene,sample,cloud,false,0,still.rows,rows);
+    still.rows+=rows;
+    if(still.rows<h)return true;
+    still.ready=scan.complete=true;
+    return false;
+}
+void Render::addGas(const Scene& scene,const Scan& s,Target& target){
+    Scan sample=s;
+    bool fine=s.complete||s.width>target.w;
+    // Keep the number of participating-medium pixels monotone as
+    // Adaptive reduces its grid. Never step back up at a size threshold.
+    double scale=fine?1.:std::max(1./3.,std::min(.5,540./target.h));
+    sample.width=std::max(1,int(std::lround(target.w*scale)));
+    sample.height=std::max(1,int(std::lround(target.h*scale)));
+    sample.step=fine?.058f:.135f;
+    sample.limit=1024;
+    if(!still.valid||still.rows<target.h)integrateGas(scene,sample,cloud);
+    if(!fine){
+        if(!reconstruct.id){
+            reconstruct.load("reconstruct.frag","screen.vert",cuda?"#define CUDA_MAP 1":"");
+            reconstruct.use();reconstruct.i("transfer",4);reconstruct.i("gasLight",12);
+        }
+        filtered.size(sample.width,sample.height);filtered.bind();reconstruct.use();
+        if(cuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,primary.transfer.id);
+        tex(12,cloud.id);setCamera(reconstruct,s);
+        triangle();
+    }
+    sample.width=target.w;sample.height=target.h;
+    sample.step=fine?.046f:.108f;
+    // The alpha channel carries the weight of the high-resolution
+    // boundary term. RGB contains the other sources on this same path.
+    glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_SRC_ALPHA);
+    integrateGas(scene,sample,target,false,fine?4:1);
+    glDisable(GL_BLEND);
+}
 void Render::prepareDetector(const Scan& s){
     edges=subrings=edgeSide=ringSide=0;
     // During motion use the primary sensor. When it settles, resolve
@@ -384,38 +517,10 @@ void Render::photometer(const Scene& scene,const Scan& s){
     curve.build(sums);
     measured=s;measuredRadius=scene.emitter;
 }
-const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool telescope,int combinedWidth){
+void Render::shadeSources(const Scene& scene,const Scan& s,int w,int h,bool telescope){
     auto& path=telescope?remote:primary;
-    bool useCuda=cuda&&!telescope;
-    glBindVertexArray(vao);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);
-    int W=s.width,H=s.height;
-    bool changed=!path.valid||!path.previous.same(s);
-    if(!telescope){stats.w=W;stats.h=H;stats.traced=changed;}
-    if(changed){
-#ifdef UMBRA_CUDA
-        if(useCuda){
-            device->allocate(std::max(size_t(w)*h,size_t(W)*H));
-            device->trace(s);
-            tex(4,bufferTex,GL_TEXTURE_BUFFER);
-            glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,device->buffer());
-        }else
-#endif
-        {
-            if(!telescope)traceMeter.start();
-            traceGL(s,path.transfer);
-            if(!telescope)traceMeter.finish();
-        }
-        path.previous=s;path.valid=true;
-    }
-    if(!telescope&&scene.emitter>0.)photometer(scene,s);
-    if(!telescope){
-        // Keep CUDA handoffs out of the OpenGL lighting timer.
-        const bool edges=s.improve&&useCuda&&(changed||edgePhase<edgeBatches);
-        if(edges)refineSurface(s,changed);
-        shadeMeter.start();
-        if(!edges)refineSurface(s,changed);
-    }
-    updateTable(scene);
+    const int W=s.width,H=s.height;
+    const bool useCuda=cuda&&!telescope;
     const bool multi=W>w||H>h;
     auto& output=multi?path.oversampled:path.light;
     output.size(W,H);output.bind();
@@ -424,15 +529,10 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         if(useCuda)tex(4,bufferTex,GL_TEXTURE_BUFFER);else tex(4,path.transfer.id);
         tex(5,visible,GL_TEXTURE_1D);
         double temperature=disk::temperature(table.peak,scene.mass,scene.edd,scene.spin);
-        p.i("width",W);p.i("height",H);p.i("layer",int(scene.layer));p.f("spin",scene.spin);p.f("inner",table.inner);
+        p.i("width",W);p.i("height",H);p.i("layer",int(scene.layer));
+        p.i("atmosphereEnabled",scene.hasGas());
         p.f("outer",table.outer);p.f("invDx",table.inv_dx);p.f("peakQ",table.peak);p.f("peakT",temperature);
-        // Remove whole pairs of 104 M flow epochs before converting the
-        // clock to float. Keep their azimuthal offsets modulo one turn.
-        double pairs=std::floor(scene.time/208.);
-        p.f("tNow",scene.time-208.*pairs);
-        p.f("epochOffset",std::remainder(.763932*pairs,1.));
-        p.f("exposureWindow",scene.shutter,scene.drift);
-        p.f("phiCamera",wrapped(scene.view.phi));p.f("turbulence",scene.turbulence);
+        setFlow(p,scene,table.inner);
         p.f("skyGain",scene.sky*std::sqrt(scene.background));p.f("diskGain",1.4025*scene.edd/.07);
         p.f("emitter",scene.emitter,scene.emitter>0.?orbit::omega(scene.emitter,s.spin):0.,
             scene.emitterPhase,echo::sigma);
@@ -468,9 +568,57 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
         glBindFramebuffer(GL_READ_FRAMEBUFFER,output.fb);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,path.light.fb);
         glBlitFramebuffer(0,0,W,H,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
-        W=w;H=h;
     }
-    if(!telescope)addVolume(scene,s,path.light);
+    if(!telescope){
+        if(scene.hasGas())addGas(scene,s,path.light);
+        else addVolume(scene,s,path.light);
+    }
+}
+const Target& Render::render(const Scene& scene,const Scan& input,int w,int h,bool telescope,int combinedWidth){
+    Scan s=input;
+    auto& path=telescope?remote:primary;
+    bool useCuda=cuda&&!telescope;
+    glBindVertexArray(vao);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);
+    int W=s.width,H=s.height;
+    bool changed=!path.valid||!path.previous.same(s);
+    if(!telescope){stats.w=W;stats.h=H;stats.traced=changed;}
+    if(changed){
+#ifdef UMBRA_CUDA
+        if(useCuda){
+            device->allocate(std::max(size_t(w)*h,size_t(W)*H));
+            device->trace(s);
+            tex(4,bufferTex,GL_TEXTURE_BUFFER);
+            glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,device->buffer());
+        }else
+#endif
+        {
+            if(!telescope)traceMeter.start();
+            traceGL(s,path.transfer);
+            if(!telescope)traceMeter.finish();
+        }
+        path.previous=s;path.valid=true;
+    }
+    if(!telescope&&scene.emitter>0.)photometer(scene,s);
+    if(!telescope){
+        // Keep CUDA handoffs out of the OpenGL lighting timer.
+        const bool frozen=still.ready&&s.hold&&!changed&&scene.hasGas()&&still.matches(scene)&&
+            primary.light.w==w&&primary.light.h==h&&s.width>=w&&s.height>=h;
+        const bool edges=!frozen&&s.improve&&useCuda&&(changed||edgePhase<edgeBatches);
+        if(edges)refineSurface(s,changed);
+        shadeMeter.start();
+        if(!frozen&&!edges)refineSurface(s,changed);
+    }
+    updateTable(scene);
+    const bool cached=!telescope&&reuseGas(scene,s,changed,w,h);
+    if(!cached){
+        if(!telescope&&still.valid&&still.rows==h&&s.complete&&s.improve){
+            // Respect the memory guard if the subpixel target did not fit.
+            sampleBudget=4;
+            refineSurface(s,false);
+        }
+        shadeSources(scene,s,w,h,telescope);
+    }
+    W=path.light.w;H=path.light.h;
     const bool photograph=scene.layer==Layer::Thermal||scene.layer==Layer::Visible;
     float opt=photograph?float(scene.optics)*.45f:0.f;
     float norm=0.f;
@@ -478,13 +626,16 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
     if(opt>0){
         int levels=clamp(int(std::log2(H))-3,3,8);
         int x=W,y=H;
+        // Scale the blurred branch before its additive passes. This
+        // keeps even a highly blueshifted sky within half-float range.
+        for(int i=0;i<levels;i++)norm=1.f+weight*norm;
         down.use();
         for(int i=0;i<levels;i++){
             x=std::max(1,x/2);y=std::max(1,y/2);
             auto& b=path.blur[i];
             b.size(x,y);b.bind();
+            down.f("gain",i==0?1.f/norm:1.f);
             tex(0,i==0?path.light.id:path.blur[i-1].id);triangle();
-            norm=1.f+weight*norm;
         }
         glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);up.use();up.f("weight",weight);
         for(int i=levels-2;i>=0;i--){
@@ -497,7 +648,7 @@ const Target& Render::render(const Scene& scene,const Scan& s,int w,int h,bool t
     path.display.size(std::max(w,combinedWidth),h,GL_RGBA8);path.display.bind();
     if(combinedWidth>w)glViewport(0,0,w,h);
     develop.use();tex(0,path.light.id);tex(1,path.blur[0].id);
-    develop.f("optical",opt);develop.f("scatterNorm",norm>0?1.f/norm:0.f);
+    develop.f("optical",opt);
     develop.i("thermal",int(scene.layer==Layer::Thermal));
     develop.i("upscale",int(W!=w||H!=h));
     develop.f("exposure",photograph?std::exp2(scene.exposure):1.f);

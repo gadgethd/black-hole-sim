@@ -24,6 +24,8 @@ foreach(_line IN LISTS _tiles)
 endforeach()
 foreach(_file assets/fonts/Inter-LICENSE.txt assets/fonts/SourceCodePro-LICENSE.md
               assets/sky/README.md shaders/geodesic.frag shaders/color.glsl shaders/sky.glsl shaders/corona.glsl shaders/plasma.frag
+              shaders/clouds.frag shaders/reconstruct.frag shaders/strata.glsl shaders/thermal.glsl shaders/material.glsl
+              docs/atmosphere.md
               shaders/normalize.frag shaders/annulus.frag
               shaders/collect.vert shaders/collect.frag shaders/mark.frag shaders/subray.frag shaders/quadrature.glsl
               licenses/ThirdParty.txt)
@@ -44,11 +46,11 @@ if(EXISTS "${IMAGE}")
     message(FATAL_ERROR "Expected a fresh capture path")
 endif()
 # On hosted Macs Apple's software renderer runs the GLSL integrator on
-# the CPU. A cold Intel runner can take over 20 minutes to run the same
-# geometry checks, interaction sequence and image readback.
+# the CPU. Allow a cold runner to compile the volume shaders and execute
+# the transport checks, interaction sequence and final image readback.
 set(_verification_seconds 1200)
 if(APPLE)
-    set(_verification_seconds 2400)
+    set(_verification_seconds 3600)
 endif()
 execute_process(
     COMMAND "${EXE}" --portable --validate --test-controls --size 640x360 --capture "${IMAGE}"

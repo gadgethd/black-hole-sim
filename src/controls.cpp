@@ -199,19 +199,44 @@ void App::parameters(){
     }
     ui.line(x,y+420,x+w,y+420,1,line);
     switcher({x,y+426,w,34},"Accretion disc",sim.disk,[this]{sim.disk=!sim.disk;lastMove=total;},"Show or hide the disc  ·  B");
-    slider({x,y+465,w,41},"Outer radius",units(sim.outer,1)+" M",(sim.outer-12)/88.,
+    if(mode==Mode::Explore){
+        bool gas=sim.inAtmosphereMode();
+        auto medium=[&](float left,float width,SV name,bool volume){
+            Rect b{left,y+429,width,28};
+            bool active=sim.disk&&(gas==volume);
+            ui.box(b,7,active?Color(0x30444a):hover(b)?Color(0x28343d):soft);
+            ui.text(name,b.mid(),12.6f,active?aqua:secondary,Medium);
+            hot(b,volume?"Emission and absorption through a volume of gas  ·  M":"Opaque disc surface  ·  M",
+                [this,volume]{
+                    sim.atmosphere=volume;sim.layer=Layer::Thermal;sim.disk=true;
+                    if(volume&&sim.heightScale==0)sim.heightScale=1.;
+                    lastMove=total;
+                });
+        };
+        medium(x+117,69,"Surface",false);
+        medium(x+190,51,"Gas",true);
+    }
+    const float pitch=mode==Mode::Explore?36.f:45.f;
+    const float track=mode==Mode::Explore?35.f:41.f;
+    slider({x,y+464,w,track},"Outer radius",units(sim.outer,1)+" M",(sim.outer-12)/88.,
         [this](double u){sim.outer=12+u*88;if(shown.corona==0)sim.disk=true;lastMove=total;},"Inner edge follows the ISCO");
-    slider({x,y+510,w,41},"Accretion rate",units(sim.edd*100,2)+" %",std::log(sim.edd/.001)/std::log(300.),
+    slider({x,y+464+1*pitch,w,track},"Accretion rate",units(sim.edd*100,2)+" %",std::log(sim.edd/.001)/std::log(300.),
         [this](double u){sim.edd=.001*std::pow(300.,u);if(shown.corona==0)sim.disk=true;lastMove=total;},"Eddington fraction with ISCO efficiency");
-    slider({x,y+555,w,41},"Turbulence",units(sim.turbulence,2),sim.turbulence/2.,
-        [this](double u){sim.turbulence=u*2.;},"Amplitude of orbiting surface variations");
+    slider({x,y+464+2*pitch,w,track},"Turbulence",units(sim.turbulence,2),sim.turbulence/2.,
+        [this](double u){sim.turbulence=u*2.;},"Contrast of sheared density and heating fluctuations");
     if(mode==Mode::Explore){
         const bool limited=1.5*sim.edd*sim.heightScale/disk::efficiency(sim.spin)>.75*disk::isco(sim.spin);
         Str label=sim.heightScale==0.?"Thin":units(sim.heightScale,2)+"×"+(limited?"  ·  capped":"");
-        slider({x,y+600,w,41},"Surface height",label,sim.heightScale*.5,
+        slider({x,y+464+3*pitch,w,track},"Disc height",label,sim.heightScale*.5,
             [this](double u){sim.heightScale=u<.01?0:2*u;sim.disk=true;lastMove=total;},
             "Scales the pressure height. Zero gives an equatorial plane.");
-        slider({x,y+645,w,41},"Corona",sim.corona==0.?"Off":units(100*sim.corona,2)+"×",
+        slider({x,y+464+4*pitch,w,track},"Gas optical depth",sim.inAtmosphereMode()?units(sim.gas,2):"Off",sim.gas/3.,
+            [this](double u){
+                sim.gas=u<.005?0:3*u;sim.atmosphere=true;
+                if(sim.heightScale==0)sim.heightScale=1.;
+                sim.disk=true;sim.layer=Layer::Thermal;lastMove=total;
+            },"Reference optical depth through the disc. Zero makes the gas transparent.");
+        slider({x,y+464+5*pitch,w,track},"Corona",sim.corona==0.?"Off":units(100*sim.corona,2)+"×",
             std::log1p(1000*sim.corona)/std::log(2001.),
             [this](double u){sim.corona=u<.01?0:.001*std::expm1(u*std::log(2001.));sim.layer=Layer::Thermal;},
             "Optically thin emission in the thermal view. Turn off the disc to isolate it.");
@@ -362,7 +387,7 @@ void App::help(){
     row(4,"Boost / roll","Shift   /   Z X");
     row(5,"Free flight / look back in Fall","F");
     row(6,"Play or pause / rate","Space   /   − +");
-    row(7,"Parameters / recenter","P   /   R");
+    row(7,"Parameters / gas / recenter","P   /   M   /   R");
     row(8,"Disc / layer / orbit / flyby","B   /   V   /   O   /   J");
     row(9,"Interface / guides / critical curve","H   /   G   /   C");
     row(10,"Performance / fullscreen","F3   /   F11");
@@ -378,13 +403,13 @@ void App::help(){
         for(auto str:lines){ui.text(str,x,yy,13.2f,secondary);yy+=19;}
     };
     paragraph(0,"Natural units",{"Distance M is GM/c². Time M is GM/c³.","Changing mass scales lengths and clocks.","The same view in M preserves the shadow."});
-    paragraph(1,"Light and color",{"Rays end on the disc, the sky or in shadow.","Brightness includes the fourth power of g.","V cycles layers, including 360–830 nm light."});
+    paragraph(1,"Light and color",{"M switches between gas and a surface.","Gas emits and absorbs light along each ray.","V cycles surface layers, including visible light."});
     paragraph(2,"Fall",{"Press T to compare clocks or L for real time.","The telescope can receive only light emitted","before the plunge crosses the horizon."});
     paragraph(3,"Science Lab",{"Pick a ray and rotate the path plot. Study","orbits and light cones. In Echoes, drag the","light curve to move the orbiting emitter."});
 }
 void App::diagnostics(){
     float y=(sim.layer==Layer::Thermal?96.f:200.f)+(mode==Mode::Fall?106.f:manual?48.f:0.f);
-    Rect b{29,y,296,334};
+    Rect b{29,y,296,shown.hasGas()?360.f:334.f};
     panel(b,14);
     auto& card=renderer.hw;
     float x=b.x+17,w=b.w-34;
@@ -418,11 +443,18 @@ void App::diagnostics(){
     if(stats.samples>1)gridSize+=fmt("  ·  %d×",stats.samples);
     else if(stats.progress>0&&stats.progress<1)gridSize+=fmt("  ·  %.0f%%",stats.progress*100);
     setting(x,y+151,w,"Ray grid",gridSize);
-    setting(x,y+177,w,"Integration",renderer.stats.traced?(read.ray?fmt("%.2f ms",read.ray):"—"):"Cached",aqua);
+    setting(x,y+177,w,"Primary rays",renderer.stats.traced?(read.ray?fmt("%.2f ms",read.ray):"—"):"Cached",aqua);
     setting(x,y+203,w,"Lighting",read.light?fmt("%.2f ms",read.light):"—");
     setting(x,y+229,w,"GPU load",card.gpu<0?"Unavailable":fmt("%d %%   %d °C",card.gpu,card.temp));
     setting(x,y+255,w,"App VRAM",card.appUsed?fmt("%d MiB",card.appUsed):"Unavailable",aqua);
     setting(x,y+281,w,"Device VRAM",card.vram?fmt("%d / %d MiB",card.used,card.vram):"Unavailable");
+    if(shown.hasGas()){
+        auto& held=renderer.still;
+        const bool building=held.valid&&!held.ready&&held.rows>0;
+        Str detail=building?fmt("Refining  ·  %d%%",100*held.rows/renderer.cloud.h):
+            fmt("%d × %d",renderer.cloud.w,renderer.cloud.h);
+        setting(x,y+307,w,held.ready?"Gas grid  ·  held":"Gas grid",detail);
+    }
 }
 void App::compose(){
     if(critical&&mode!=Mode::Fall)criticalCurve();

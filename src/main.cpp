@@ -12,7 +12,7 @@
 namespace umbra {
 namespace {
 struct Options {
-    bool moving=false,windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,critical=false,compare=false,proper=false,stats=false,paused=false;
+    bool moving=false,windowed=false,forceFull=false,portable=false,noHud=false,noDisk=false,surface=false,critical=false,compare=false,proper=false,stats=false,paused=false;
     bool validate=false,fullGrid=false,test=false,list=false,present=false,noVsync=false,scenarioSet=false;
     int w=0,h=0,frames=0,benchmark=0,display=-1,preset=0;
     Mode mode=Mode::Explore;
@@ -22,7 +22,7 @@ struct Options {
     Layer layer=Layer::Thermal;
     double progress=0,mass=-1,spin=-2,cameraR=-1,theta=-1,phi=361,fov=0,roll=360,yaw=0,time=0,outer=0,sky=-1,exposure=-10;
     fs::path capture,profile,gallery,track,lightCurve,trajectory;
-    double height=-1,edd=-1,turbulence=-1,scatter=-1,palette=-1,corona=-1,shutter=0,flyby=-1;
+    double gas=-1,height=-1,edd=-1,turbulence=-1,scatter=-1,palette=-1,corona=-1,shutter=0,flyby=-1;
     double emitter=8,rayX=-.31,rayY=.49;
     Str scenario="motion";
 };
@@ -36,7 +36,7 @@ void usage(){
         [--preset 0..8] [--mass SOLAR] [--spin -0.998..0.998] [--radius M]
         [--theta DEG] [--phi DEG] [--roll DEG] [--fov DEG] [--yaw DEG]
         [--time M] [--outer M] [--no-disc] [--sky GAIN] [--ev STOPS]
-        [--corona 0..2] [--height 0..2] [--edd 0.001..0.30] [--turbulence 0..2] [--scatter 0..1] [--palette 2300..9000]
+        [--gas 0..3 | --surface] [--corona 0..2] [--height 0..2] [--edd 0.001..0.30] [--turbulence 0..2] [--scatter 0..1] [--palette 2300..9000]
         [--flyby SEC] [--shutter M] [--layer thermal|shift|temperature|order|delay|visible] [--critical] [--stats] [--paused]
         [--capture IMAGE.png] [--moving-capture] [--clean] [--frames N] [--list-displays]
         [--validate] [--validate-4k] [--test-controls] [--gallery DIRECTORY] [--fall-csv FILE]
@@ -81,6 +81,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--moving-capture")o.moving=true;
         else if(arg=="--clean")o.noHud=true;
         else if(arg=="--no-disc")o.noDisk=true;
+        else if(arg=="--surface")o.surface=true;
         else if(arg=="--paused")o.paused=true;
         else if(arg=="--proper-clock"){o.mode=Mode::Fall;o.proper=true;}
         else if(arg=="--compare"){o.mode=Mode::Fall;o.compare=true;}
@@ -140,6 +141,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--outer")o.outer=number(12,100);
         else if(arg=="--flyby")o.flyby=number(0,1.e6);
         else if(arg=="--shutter")o.shutter=number(0,1);
+        else if(arg=="--gas")o.gas=number(0,3);
         else if(arg=="--corona")o.corona=number(0,2);
         else if(arg=="--height")o.height=number(0,2);
         else if(arg=="--edd")o.edd=number(.001,.3);
@@ -150,6 +152,7 @@ Options parse(int argc,char** argv){
         else if(arg=="--ev")o.exposure=number(-6,4);
         else throw std::runtime_error("Unknown argument "+arg);
     }
+    if(o.gas>=0&&o.surface)throw std::runtime_error("Choose either --gas or --surface.");
     if(!o.lightCurve.empty()&&(o.mode!=Mode::Lab||o.tool!=Instrument::Echoes||o.benchmark||o.noDisk))
         throw std::runtime_error("Choose Echoes with an emitting disc to export a light curve.");
     if(!o.trajectory.empty()&&(o.mode!=Mode::Lab||o.tool!=Instrument::Ray||o.benchmark))
@@ -189,7 +192,7 @@ struct Platform {
     bool full=false;
     SDL_DisplayID screen=0;
     void init(const Options& o,bool hidden){
-        SDL_SetAppMetadata("Umbra","1.1.0","app.umbra.black-hole-sim");
+        SDL_SetAppMetadata("Umbra","1.2.0","app.umbra.black-hole-sim");
         if(!SDL_Init(SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
         int n=0;auto displays=SDL_GetDisplays(&n);screen=SDL_GetPrimaryDisplay();bool native4K=false;
         if(!displays||!n)throw std::runtime_error("No connected display.");
@@ -253,7 +256,11 @@ void apply(App& a,const Options& o){
     auto& s=a.sim;
     // Keep published detector coordinates reproducible. All explicit
     // camera and system overrides below still take precedence.
-    if(o.mode==Mode::Lab&&!o.preset){s.view=View{};s.outer=26.5;}
+    if(o.mode!=Mode::Explore&&!o.preset){
+        s.sky=1.07;s.turbulence=1.31;s.paletteK=3940;s.optics=.29;
+        s.outer=o.mode==Mode::Lab?26.5:28.6;
+        if(o.mode==Mode::Lab){s.spin=.56;s.view=View{};}
+    }
     if(o.mass>0)s.mass=o.mass;
     if(o.spin>-2)s.spin=o.spin;
     if(o.outer>0)s.outer=o.outer;
@@ -263,15 +270,16 @@ void apply(App& a,const Options& o){
     if(o.phi<=360)s.view.phi=o.phi*rad;
     if(o.sky>=0)s.sky=o.sky;
     if(o.corona>=0)s.corona=o.corona;
+    if(o.gas>=0)s.gas=o.gas;
+    if(o.surface)s.atmosphere=false;
     if(o.height>=0)s.heightScale=o.height;
     if(o.edd>0)s.edd=o.edd;
     if(o.turbulence>=0)s.turbulence=o.turbulence;
     if(o.scatter>=0)s.optics=o.scatter;
     if(o.palette>0)s.paletteK=o.palette;
     s.time=o.time;s.shutter=o.shutter;
-    if(o.exposure>=-6)s.exposure=o.exposure;
-    else if(o.mode!=Mode::Explore)s.exposure=0;
     a.setMode(o.mode);
+    if(o.exposure>=-6)s.exposure=o.exposure;
     if(o.mode==Mode::Fall){a.fall=Flight(s.spin);a.fall.seek(o.progress);}
     auto& view=o.mode==Mode::Fall?a.fall.look:s.view;
     if(o.fov>0){view.fov=(o.mode==Mode::Fall?clamp(o.fov,34.,245.):std::min(125.,o.fov))*rad;a.fall.autoLens=false;}
@@ -313,6 +321,7 @@ int run(int argc,char** argv){
                          ||!o.lightCurve.empty()||!o.trajectory.empty();
     if(!o.track.empty()){
         Scene s=presetScene(o.preset);
+        if(o.mode==Mode::Lab&&!o.preset)s.spin=.56;
         writePlungeCSV(o.track,o.spin>-2?o.spin:s.spin,o.mass>0?o.mass:s.mass);
         std::cout<<"Exported "<<o.track.filename().u8string()<<"\n";
         if(!automated&&!o.list&&!o.frames&&!o.present)return 0;
@@ -379,7 +388,8 @@ int run(int argc,char** argv){
         if(!SDL_GL_SwapWindow(platform.w))throw std::runtime_error(SDL_GetError());
         frame++;
         if(o.frames&&frame>=o.frames)break;
-        if(app.paused&&!app.autoOrbit&&app.drag==Drag::None&&app.total-app.lastMove>.4&&
+        const bool refining=app.renderer.still.valid&&!app.renderer.still.ready;
+        if(app.paused&&!refining&&!app.autoOrbit&&app.drag==Drag::None&&app.total-app.lastMove>.4&&
              std::abs(app.slide-app.reserved())<.1){
             if(SDL_WaitEventTimeout(&e,24))app.handle(e);
         }

@@ -1,9 +1,12 @@
 // NASA SVS 4851. Independent Milky Way and Hipparcos/Tycho layers.
 uniform sampler2D starMap;
 
-vec2 galaxy(vec3 d){
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
+vec2 galaxy(vec3 d,float azimuth){
+    const float pi=3.14159265358979;
+    const float tau=2.*pi;
     // At infinity Kerr–Schild azimuth becomes Cartesian azimuth.
-    d.xy=rot(phiCamera-2.78)*d.xy;
+    d.xy=rot(azimuth-2.78)*d.xy;
     d.yz=rot(-.49)*d.yz;
     d.xz=rot(.28)*d.xz;
     // The second atan retains angular resolution near the poles.
@@ -12,11 +15,11 @@ vec2 galaxy(vec3 d){
     return vec2(.5-lon/tau,.5-lat/pi);
 }
 
-vec3 starField(vec2 st,vec2 dx,vec2 dy){
+vec3 starField(vec2 st,vec2 dx,vec2 dy,float rows){
     const vec2 grid=vec2(4096.,2048.);
     // Map the detector's Gaussian core through the local ray Jacobian.
     // In cell units the covariance is sigma^2 J J^T + epsilon^2 I.
-    float sigma=max(.53,float(height)*(.585/2160.));
+    float sigma=max(.53,rows*(.585/2160.));
     vec2 x=dx*grid*sigma,y=dy*grid*sigma;
     const float floorVar=.010*.010;
     vec2 var=x*x+y*y+vec2(floorVar);
@@ -49,18 +52,24 @@ vec3 starField(vec2 st,vec2 dx,vec2 dy){
     return mix(rgb,coarse,smoothstep(.29*.29,.44*.44,major));
 }
 
-vec3 skyLight(vec3 d,float g,vec4 hx,vec4 hy){
-    vec2 st=galaxy(d);
+vec3 skyImage(vec3 d,vec4 hx,vec4 hy,float azimuth,float rows){
+    vec2 st=galaxy(d,azimuth);
     // Differentiate only along rays that reach the sky. A missing
     // neighbor broadens the estimate and selects the mip fallback.
-    vec2 dx=hx.w<0.?galaxy(hx.xyz)-st:vec2(.00075,0.);
-    vec2 dy=hy.w<0.?galaxy(hy.xyz)-st:vec2(0.,.00075);
+    vec2 dx=hx.w<0.?galaxy(hx.xyz,azimuth)-st:vec2(.00075,0.);
+    vec2 dy=hy.w<0.?galaxy(hy.xyz,azimuth)-st:vec2(0.,.00075);
     dx.x-=round(dx.x);
     dy.x-=round(dy.x);
-    vec3 stars=.77*textureGrad(skymap,st,dx,dy).rgb+4.4*starField(st,dx,dy);
+    return .77*textureGrad(skymap,st,dx,dy).rgb+4.4*starField(st,dx,dy,rows);
+}
+
+#ifndef UMBRA_GAS
+vec3 skyLight(vec3 d,float g,vec4 hx,vec4 hy){
+    vec3 stars=skyImage(d,hx,hy,phiCamera,float(height));
     // The maps contain broadband RGB. Use a representative photosphere
     // for the approximate spectral shift, with relative layer exposures.
     if(layer==5)return min(stars*skyGain*photopic(6100.*g)/photopic(6100.),vec3(2000.));
     vec3 tint=illuminant(6100.*g)/illuminant(6100.);
     return min(stars*vec3(.83,.94,1.22)*tint*skyGain*pow4(min(12.,g)),vec3(2000.));
 }
+#endif

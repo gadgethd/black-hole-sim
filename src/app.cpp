@@ -152,6 +152,10 @@ float App::reserved()const{
 }
 void App::setMode(Mode m){
     if(mode==m){pane=Pane::None;return;}
+    // The atmospheric camera and the two thin-disc instruments use
+    // different brightness ranges. Remember each exposure separately.
+    cameraExposure[int(mode)]=sim.exposure;
+    sim.exposure=cameraExposure[int(m)];
     mode=m;pane=Pane::None;paused=false;autoOrbit=false;manual=false;flyby.active=false;hud=true;grid=false;
     if(mode==Mode::Fall){
         fall=Flight(sim.spin);sim.layer=Layer::Thermal;
@@ -187,15 +191,22 @@ void App::resetView(){
 }
 Scene presetScene(int n){
     Scene sim{};
-    sim.heightScale=.82;
+    sim.heightScale=1.;sim.gas=1.5;sim.atmosphere=true;
     if(n==0){
-        sim.view.theta=87.05*rad;sim.view.roll=-7.6*rad;sim.view.fov=33.8*rad;sim.view.phi=9*rad;
-        sim.outer=28.6;sim.turbulence=1.31;sim.paletteK=3940;sim.exposure=-.19;
-        sim.optics=.29;sim.corona=.009;sim.sky=1.07;
+        sim.view.r=66;sim.view.theta=82.25*rad;sim.view.roll=-.66*rad;sim.view.fov=26.1*rad;sim.view.phi=9*rad;
+        sim.outer=32.;sim.turbulence=1.6;sim.paletteK=4030;sim.exposure=2.14;
+        sim.spin=.27;sim.heightScale=1.07;sim.gas=2.42;
+        sim.optics=.31;sim.corona=.004;sim.sky=.059;
     }
     if(n==1){sim.mass=10;sim.spin=0;sim.view.theta=83*rad;sim.view.r=49;sim.view.roll=0;sim.outer=32;}
-    if(n==2){sim.mass=6.5e9;sim.spin=.94;sim.view.theta=32*rad;sim.view.r=48;sim.view.fov=48*rad;sim.view.roll=0;sim.outer=17;}
-    if(n==3){sim.spin=.998;sim.mass=12;sim.view.r=27;sim.view.theta=77*rad;sim.view.fov=59*rad;sim.view.roll=-12*rad;sim.outer=18;}
+    if(n==2){
+        sim.mass=6.5e9;sim.spin=.94;sim.view.theta=32*rad;sim.view.r=48;sim.view.fov=48*rad;sim.view.roll=0;
+        sim.outer=17;sim.exposure=1.06;sim.paletteK=4290;sim.sky=.3;
+    }
+    if(n==3){
+        sim.spin=.998;sim.mass=12;sim.view.r=27;sim.view.theta=77*rad;sim.view.fov=59*rad;sim.view.roll=-12*rad;
+        sim.outer=18;sim.exposure=1.7;sim.paletteK=4560;sim.sky=.29;sim.heightScale=.68;sim.gas=.66;
+    }
     if(n==4){sim.spin=-.84;sim.view.r=52;sim.view.theta=88*rad;sim.view.roll=7*rad;sim.outer=36;}
     if(n==5){sim.spin=0;sim.disk=false;sim.sky=4;sim.view.r=12;sim.view.fov=71*rad;sim.view.roll=0;}
     if(n==6){
@@ -205,18 +216,21 @@ Scene presetScene(int n){
     }
     if(n==7){
         sim.view.theta=79.4*rad;sim.view.roll=-16.5*rad;sim.view.fov=35.5*rad;sim.view.phi=152*rad;
-        sim.outer=32;sim.turbulence=1.2;sim.paletteK=3630;sim.exposure=-.7;
+        sim.outer=32;sim.turbulence=1.33;sim.paletteK=3800;sim.exposure=.51;sim.sky=.37;
         sim.optics=.25;sim.heightScale=1.31;sim.corona=.012;
     }
     if(n==8){
         sim.view.theta=88.29*rad;sim.view.roll=-8.7*rad;sim.view.fov=31.5*rad;sim.view.phi=22*rad;
         sim.spin=.4;sim.corona=.022;sim.paletteK=3920;sim.optics=.34;sim.heightScale=1.1;
-        sim.turbulence=1.3;sim.exposure=-.37;sim.outer=31;
+        sim.turbulence=1.42;sim.exposure=.37;sim.outer=31;sim.sky=.27;sim.gas=.9;
     }
     return sim;
 }
 void App::preset(int n){
+    cameraExposure[int(mode)]=sim.exposure;
     sim=presetScene(n);pane=Pane::None;autoOrbit=false;manual=false;flyby.active=false;paused=false;
+    cameraExposure[int(Mode::Explore)]=sim.exposure;
+    sim.exposure=cameraExposure[int(mode)];
     if(mode==Mode::Fall)fall=Flight(sim.spin);
     lastMove=total;
 }
@@ -324,6 +338,15 @@ void App::key(SDL_Scancode k,SDL_Keymod mods){
             if(!manual)sim.view.yaw=sim.view.pitch=0;
             hint(manual?"Free flight  ·  WASD to move":"Orbit camera  ·  Drag to orbit");
         }else{fall.look.yaw=wrapped(fall.look.yaw+pi);fall.look.pitch=0;}
+        break;
+    case SDL_SCANCODE_M:
+        if(mode==Mode::Explore){
+            sim.atmosphere=!sim.inAtmosphereMode();
+            sim.disk=true;sim.layer=Layer::Thermal;
+            if(sim.atmosphere&&sim.heightScale==0)sim.heightScale=1.;
+            hint(sim.atmosphere?"Turbulent atmosphere  ·  emission and absorption":"Opaque disc surface");
+            lastMove=total;
+        }
         break;
     case SDL_SCANCODE_B:sim.disk=!sim.disk;lastMove=total;break;
     case SDL_SCANCODE_J:toggleFlyby();break;
@@ -463,7 +486,7 @@ void App::update(double dt,bool instant){
     shown=sim;
     // The independent paths and transfer functions in the lab are
     // defined on the equatorial plane. Preserve its exact thin limit.
-    if(mode!=Mode::Explore)shown.heightScale=shown.corona=0;
+    if(mode!=Mode::Explore)shown.heightScale=shown.corona=shown.gas=0;
     if(!paused&&mode==Mode::Explore&&!captureReady){
         // A fixed fractional exposure at the presentation target avoids
         // sharpness fluctuating with scheduling jitter. It is an angular
@@ -488,17 +511,19 @@ void App::update(double dt,bool instant){
     slide=instant||dualView()?target:mix(slide,target,1.-std::exp(-dt*17.));
     if(std::abs(slide-target)<.08)slide=target;
     if(total-lastSensor>.45){lastSensor=total;renderer.sensors();}
-    bool motion=mobileCapture||(!captureReady&&(runningFall||total-lastMove<.24||slide!=target));
+    bool photo=captureReady||save;
+    bool motion=mobileCapture||(!photo&&(runningFall||total-lastMove<.24||slide!=target));
     float renderScale=quality==Quality::Adaptive&&motion?read.scale:1;
     Quality q=quality==Quality::Adaptive&&!motion?Quality::Settled:quality;
     // With a split sensor, ray trace the local half only. Its optical
     // centre is already correct, even when the instruments are hidden.
-    bool refineAtRest=renderer.cuda&&q==Quality::Settled&&mode==Mode::Explore&&(shown.disk||shown.corona>0.)&&
+    bool refineAtRest=renderer.cuda&&q==Quality::Settled&&mode==Mode::Explore&&(shown.hasDisc()||shown.corona>0.)&&
         (shown.layer==Layer::Thermal||shown.layer==Layer::Visible);
     active=renderer.prepare(shown,localWidth(),height,renderScale,refineAtRest?Quality::Adaptive:q,
         dualView()?0.f:float(slide)/H,0);
     active.improve=refineAtRest;
-    active.complete=captureReady&&!mobileCapture;
+    active.complete=active.complete||(photo&&!mobileCapture);
+    active.hold=paused&&!motion&&mode==Mode::Explore&&shown.hasGas();
 }
 void App::draw(){
     if(!hidden&&hud!=SDL_CursorVisible()){

@@ -37,25 +37,23 @@ vec2 eddies(vec2 p,ivec2 cells,float strength){
     return p+displacement/vec2(cells);
 }
 void main(){
-    // Wind a positive emissivity field through a hierarchy of eddies.
-    // Integer changes of basis keep the slanted filaments periodic.
-    vec2 p=uv;
-    vec2 q=p+vec2(.012,.014)*n(p,ivec2(8,16));
-    q+=vec2(.005,.004)*n(q,ivec2(16,32));
-    q=eddies(q,ivec2(16,16),4.4);
-    q+=vec2(.0026,.0024)*n(q,ivec2(64,64));
-    q=eddies(q,ivec2(64,64),3.6);
-    q+=vec2(.0011,.00084)*n(q,ivec2(256,256));
-    vec2 diagonal=mat2(1.,1.,-1.,1.)*q;
-    vec2 coarse=.51*n(p,ivec2(8,16))+.67*n(q,ivec2(32,32))
-               +.56*n(diagonal,ivec2(32,64));
-    vec2 fine=.63*n(q,ivec2(128,128))+.58*n(diagonal,ivec2(256,128))
-             +.43*n(q,ivec2(512,512))+.36*n(q,ivec2(1024,512))
-             +.25*n(p,ivec2(1024,1024));
-    // Heating concentrates near thin, folded reversals of a passive
-    // scalar, with the strongest filaments localized in denser eddies.
-    vec2 fold=n(q,ivec2(64,64))+.42*n(diagonal,ivec2(128,64))+.21*fine;
-    vec2 heat=1.53*coarse+1.77*fine
-             +(1.26+.26*coarse)*exp(-fold*fold*72.);
-    color=exp(min(vec4(9.7),vec4(heat*1.19,heat*1.68)));
+    // Wind separate broad and fine components in the same material frame.
+    // Use fewer folds for the heating envelope so that even broad mips
+    // retain distinct cloud complexes with intervals of cooler emission.
+    vec2 p=uv, q=p+vec2(.022,.030)*n(p,ivec2(4,4));
+    q+=vec2(.008,.013)*n(q,ivec2(16,8));
+    vec2 q1=eddies(q,ivec2(16,8),1.6);
+    vec2 cloud=.52*n(q+vec2(.31,.14),ivec2(8,8))+.74*n(q1,ivec2(16,8))
+              +.63*n(q1,ivec2(32,16));
+    vec2 r=q1+vec2(.005,.007)*n(q1,ivec2(32,32));
+    r=eddies(r,ivec2(64,32),2.8);
+    vec2 medium=.74*n(r,ivec2(64,32))+.48*n(r,ivec2(128,64));
+    vec2 s=r+vec2(.0012,.0023)*n(r,ivec2(128,128));
+    vec2 wisps=.64*n(s,ivec2(256,128))+.41*n(s,ivec2(512,256))
+              +.29*n(s,ivec2(1024,512))+.20*n(p,ivec2(1024,1024));
+    // The winding field hosts localized heating along short, folded contours.
+    vec2 bend=n(s+.39,ivec2(64,32))+.30*medium+.16*wisps;
+    vec2 heat=2.07*cloud+1.46*medium+1.13*wisps
+             +(.68+.21*cloud)*exp(-bend*bend*22.);
+    color=exp(6.8*tanh(vec4(heat*1.18,heat*1.72)/6.8));
 }
