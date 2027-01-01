@@ -43,10 +43,17 @@ file(MAKE_DIRECTORY "${_dir}")
 if(EXISTS "${IMAGE}")
     message(FATAL_ERROR "Expected a fresh capture path")
 endif()
+# On hosted Macs Apple's software renderer runs the GLSL integrator on
+# the CPU. A cold Intel runner can take over 20 minutes to run the same
+# geometry checks, interaction sequence and image readback.
+set(_verification_seconds 1200)
+if(APPLE)
+    set(_verification_seconds 2400)
+endif()
 execute_process(
     COMMAND "${EXE}" --portable --validate --test-controls --size 640x360 --capture "${IMAGE}"
     WORKING_DIRECTORY "${_dir}"
-    RESULT_VARIABLE _result TIMEOUT 1200)
+    RESULT_VARIABLE _result TIMEOUT ${_verification_seconds})
 if(NOT "${_result}" STREQUAL "0")
     message(FATAL_ERROR "Installed renderer exited with ${_result}")
 endif()
